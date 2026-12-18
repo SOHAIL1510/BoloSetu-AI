@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { processConversationTurn } from "@/services/ai/conversation.service";
 import { isCallClosingRemark } from "@/services/voice/language.service";
+import { buildAudioPlayUrl, readFormParams, verifyTwilioWebhook } from "@/lib/webhook-auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -33,13 +34,18 @@ export async function POST(req: NextRequest) {
     const orgId = callLog.organizationId;
 
     // 2. Parse Twilio Speech Result
-    const formData = await req.formData();
-    const speechResult = formData.get("SpeechResult")?.toString() || "";
+    const params = await readFormParams(req);
+    const speechResult = params.SpeechResult || "";
 
     // 3. Get organization settings for host webhook url
     const settings = await prisma.organizationSetting.findUnique({
       where: { organizationId: orgId }
     });
+
+    if (!verifyTwilioWebhook(req, settings, params)) {
+      logger.warn({ callLogId }, "Rejected Twilio gather webhook with invalid signature");
+      return new NextResponse("Forbidden", { status: 403 });
+    }
     const publicUrl = settings?.publicWebhookUrl || "";
     const speechLang = campaign.language || "en-IN";
 
@@ -52,7 +58,7 @@ export async function POST(req: NextRequest) {
       const retryTwiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Gather input="speech" action="${publicUrl}/api/twilio/gather?callLogId=${callLogId}" method="POST" speechTimeout="auto" language="${speechLang}">
-    <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(promptAgainText)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+    <Play>${buildAudioPlayUrl(publicUrl, { text: promptAgainText, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   </Gather>
   <Say language="${speechLang === "hi-IN" ? "hi-IN" : "en-IN"}">Goodbye.</Say>
   <Hangup/>
@@ -74,7 +80,7 @@ export async function POST(req: NextRequest) {
     if (isCallClosingRemark(aiResponse) || callLog.leadStatus === "DO_NOT_CALL") {
       const endTwiml = `<?xml version="1.5" encoding="UTF-8"?>
 <Response>
-  <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(aiResponse)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+  <Play>${buildAudioPlayUrl(publicUrl, { text: aiResponse, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   <Hangup/>
 </Response>`;
       return new NextResponse(endTwiml, { headers: { "Content-Type": "text/xml" } });
@@ -84,7 +90,7 @@ export async function POST(req: NextRequest) {
     const loopTwiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Gather input="speech" action="${publicUrl}/api/twilio/gather?callLogId=${callLogId}" method="POST" speechTimeout="auto" language="${speechLang}">
-    <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(aiResponse)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+    <Play>${buildAudioPlayUrl(publicUrl, { text: aiResponse, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   </Gather>
   <Say language="${speechLang === "hi-IN" ? "hi-IN" : "en-IN"}">Closing call. Goodbye.</Say>
   <Hangup/>

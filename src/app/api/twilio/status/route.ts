@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { analyzeCall } from "@/services/ai/call-analysis.service";
+import { readFormParams, verifyTwilioWebhook } from "@/lib/webhook-auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -25,10 +26,16 @@ export async function POST(req: NextRequest) {
     const orgId = callLog.organizationId;
 
     // 2. Read Twilio CallDuration and status payload
-    const formData = await req.formData();
-    const callDurationStr = formData.get("CallDuration")?.toString() || "0";
+    const params = await readFormParams(req);
+    const settings = await prisma.organizationSetting.findUnique({ where: { organizationId: orgId } });
+    if (!verifyTwilioWebhook(req, settings, params)) {
+      logger.warn({ callLogId }, "Rejected Twilio status webhook with invalid signature");
+      return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    }
+
+    const callDurationStr = params.CallDuration || "0";
     const duration = Number(callDurationStr);
-    const twilioStatus = formData.get("CallStatus")?.toString() || "completed";
+    const twilioStatus = params.CallStatus || "completed";
 
     // 3. Update CallLog with duration and telephony provider
     await prisma.callLog.update({

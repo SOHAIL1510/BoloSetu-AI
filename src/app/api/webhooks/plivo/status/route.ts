@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { analyzeCall } from "@/services/ai/call-analysis.service";
+import { readFormParams, verifyPlivoWebhook } from "@/lib/webhook-auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,10 +13,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing callLogId" }, { status: 400 });
     }
 
-    const formData = await req.formData();
-    const durationStr = formData.get("Duration") || formData.get("BillDuration") || "0";
-    const duration = parseInt(durationStr.toString(), 10) || 0;
-    const plivoStatus = formData.get("Status")?.toString() || "completed";
+    const params = await readFormParams(req);
+    const durationStr = params.Duration || params.BillDuration || "0";
+    const duration = parseInt(durationStr, 10) || 0;
+    const plivoStatus = params.Status || "completed";
 
     // 1. Fetch current call log
     const callLog = await prisma.callLog.findUnique({
@@ -24,6 +25,14 @@ export async function POST(req: NextRequest) {
 
     if (!callLog) {
       return NextResponse.json({ error: "Call log session not found" }, { status: 404 });
+    }
+
+    const settings = await prisma.organizationSetting.findUnique({
+      where: { organizationId: callLog.organizationId },
+    });
+    if (!verifyPlivoWebhook(req, settings, params)) {
+      logger.warn({ callLogId }, "Rejected Plivo status webhook with invalid signature");
+      return NextResponse.json({ error: "forbidden" }, { status: 403 });
     }
 
     // 2. Map Plivo call status to internal statuses

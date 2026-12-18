@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { processConversationTurn } from "@/services/ai/conversation.service";
+import { buildAudioPlayUrl, readFormParams, verifyTwilioWebhook } from "@/lib/webhook-auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -41,6 +42,11 @@ export async function POST(req: NextRequest) {
 
     // Retrieve Organization Settings
     const settings = await prisma.organizationSetting.findUnique({ where: { organizationId: orgId } });
+    if (!verifyTwilioWebhook(req, settings, await readFormParams(req))) {
+      logger.warn({ callLogId }, "Rejected Twilio TwiML webhook with invalid signature");
+      return new NextResponse("Forbidden", { status: 403 });
+    }
+
     const publicUrl = settings?.publicWebhookUrl || "";
 
     // Generate AI Greeting Text via central Conversation Service
@@ -58,7 +64,7 @@ export async function POST(req: NextRequest) {
     const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Gather input="speech" action="${publicUrl}/api/twilio/gather?callLogId=${callLogId}" method="POST" speechTimeout="auto" language="${speechLang}">
-    <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(greeting)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+    <Play>${buildAudioPlayUrl(publicUrl, { text: greeting, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   </Gather>
   <Say language="${speechLang === "hi-IN" ? "hi-IN" : "en-IN"}">I didn't hear anything. Closing call. Goodbye.</Say>
   <Hangup/>

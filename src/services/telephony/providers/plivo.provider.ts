@@ -1,4 +1,4 @@
-import plivo from "plivo";
+import * as plivo from "plivo";
 import { TelephonyProvider, InitiateCallParams, TelephonyCallResult } from "../telephony.types";
 import { logger } from "@/lib/logger";
 

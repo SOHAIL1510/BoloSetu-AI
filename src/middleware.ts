@@ -82,14 +82,23 @@ export async function middleware(req: NextRequest) {
     path.startsWith("/api/twilio/gather") ||
     path.startsWith("/api/twilio/audio") ||
     path.startsWith("/api/twilio/status") ||
+    path.startsWith("/api/webhooks/plivo/") ||
     path.startsWith("/api/inngest");
 
   if (isAuthPage || isPublicApi) {
     return NextResponse.next();
   }
 
-  // Check NextAuth session JWT token
-  const session = await getToken({ req, secret: process.env.NEXTAUTH_SECRET || "supersecretnextauthsecretkey12345" });
+  // Check NextAuth session JWT token. No fallback secret: without one, sessions could be forged.
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) {
+    console.error("NEXTAUTH_SECRET is not set; refusing to authenticate requests.");
+    return new NextResponse(JSON.stringify({ error: "server_misconfigured" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const session = await getToken({ req, secret });
 
   // Redirect to login if unauthenticated on dashboard paths
   if (!session) {
