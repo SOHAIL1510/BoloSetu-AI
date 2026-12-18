@@ -4,6 +4,9 @@ import { ArrowRight, FileText, Languages, PhoneCall, PhoneForwarded, KeyRound, U
 import { BrandName } from "@/components/Brand";
 import { ButtonLink } from "@/components/ui";
 import { LANGUAGES } from "@/lib/display";
+import { VoiceField } from "@/components/three";
+import { Reveal } from "@/components/motion/Reveal";
+import { TiltCard } from "@/components/motion/TiltCard";
 
 const STEPS = [
   {
@@ -59,17 +62,23 @@ export default function LandingPage() {
       </header>
 
       <main>
-        <section className="mx-auto grid max-w-6xl items-center gap-10 px-4 pb-16 pt-12 sm:px-6 sm:pt-16 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-12 lg:pt-20">
+        <section className="relative overflow-hidden">
+          {/* 3D voice field: each ripple is a call going out. Click or tap the background to send one. */}
+          <VoiceField className="voice-field-mask absolute inset-x-0 bottom-0 top-[58%] lg:top-[50%]" />
+          <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-4 pb-28 pt-12 sm:px-6 sm:pb-32 sm:pt-16 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-12 lg:pt-20">
           <div>
-            <p className="text-sm font-medium text-accent-ink">Outbound calling for Indian businesses</p>
-            <h1 className="mt-3 text-4xl font-semibold leading-[1.1] tracking-tight text-ink sm:text-5xl">
+            <p className="hero-in text-sm font-medium text-accent-ink">Outbound calling for Indian businesses</p>
+            <h1
+              className="hero-in mt-3 text-4xl font-semibold leading-[1.1] tracking-tight text-ink sm:text-5xl"
+              style={{ animationDelay: "80ms" }}
+            >
               Call every lead, in the language they speak.
             </h1>
-            <p className="mt-5 max-w-lg text-base leading-relaxed text-ink-2 sm:text-lg">
+            <p className="hero-in mt-5 max-w-lg text-base leading-relaxed text-ink-2 sm:text-lg" style={{ animationDelay: "160ms" }}>
               BoloSetu calls your leads, answers their questions, books site visits and demos, and gives you a summary of
               every conversation.
             </p>
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+            <div className="hero-in mt-8 flex flex-col gap-3 sm:flex-row" style={{ animationDelay: "240ms" }}>
               <ButtonLink href="/register" variant="primary" className="h-11 px-5" icon={null}>
                 Create a free workspace <ArrowRight size={16} />
               </ButtonLink>
@@ -77,15 +86,20 @@ export default function LandingPage() {
                 Sign in
               </ButtonLink>
             </div>
-            <ul className="mt-8 flex flex-wrap gap-2" aria-label="Supported languages">
-              {LANGUAGES.map((l) => (
-                <li key={l.code} className="rounded-full border border-line bg-surface px-2.5 py-1 text-xs text-ink-2">
+            <ul className="hero-in mt-8 flex flex-wrap gap-2" style={{ animationDelay: "320ms" }} aria-label="Supported languages">
+              {LANGUAGES.map((l, i) => (
+                <li
+                  key={l.code}
+                  className="chip-ring rounded-full border border-line bg-surface px-2.5 py-1 text-xs text-ink-2"
+                  style={{ animationDelay: `${i * 1.6}s` }}
+                >
                   {l.native || l.name}
                 </li>
               ))}
             </ul>
           </div>
 
+          <TiltCard className="hero-in">
           <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-pop">
             <Image
               src="/dashboard-preview.png"
@@ -96,6 +110,8 @@ export default function LandingPage() {
               className="h-auto w-full"
             />
           </div>
+          </TiltCard>
+          </div>
         </section>
 
         <section className="border-y border-line bg-surface">
@@ -103,7 +119,7 @@ export default function LandingPage() {
             <h2 className="text-2xl font-semibold tracking-tight text-ink">How it works</h2>
             <ol className="mt-8 grid gap-8 md:grid-cols-3">
               {STEPS.map((step, i) => (
-                <li key={step.title}>
+                <Reveal as="li" key={step.title} delay={i * 120}>
                   <div className="flex items-center gap-3">
                     <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-sm font-semibold text-accent-ink">
                       {i + 1}
@@ -111,7 +127,7 @@ export default function LandingPage() {
                     <h3 className="text-base font-semibold text-ink">{step.title}</h3>
                   </div>
                   <p className="mt-3 text-[15px] leading-relaxed text-ink-2">{step.body}</p>
-                </li>
+                </Reveal>
               ))}
             </ol>
           </div>
@@ -119,16 +135,16 @@ export default function LandingPage() {
 
         <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
           <div className="grid gap-8 md:grid-cols-3">
-            {FEATURES.map(({ icon: Icon, title, body }) => (
-              <div key={title}>
+            {FEATURES.map(({ icon: Icon, title, body }, i) => (
+              <Reveal key={title} delay={i * 120}>
                 <Icon size={20} className="text-accent-ink" aria-hidden />
                 <h3 className="mt-3 text-base font-semibold text-ink">{title}</h3>
                 <p className="mt-2 text-[15px] leading-relaxed text-ink-2">{body}</p>
-              </div>
+              </Reveal>
             ))}
           </div>
 
-          <div className="mt-14 flex flex-col items-start justify-between gap-4 rounded-xl border border-line bg-surface p-6 sm:flex-row sm:items-center sm:p-8">
+          <Reveal className="mt-14 flex flex-col items-start justify-between gap-4 rounded-xl border border-line bg-surface p-6 sm:flex-row sm:items-center sm:p-8">
             <div>
               <h2 className="text-xl font-semibold text-ink">Try it with your own leads</h2>
               <p className="mt-1 text-[15px] text-ink-2">Set up a workspace in a minute. Make test calls before going live.</p>
@@ -136,7 +152,7 @@ export default function LandingPage() {
             <ButtonLink href="/register" variant="primary" className="h-11 px-5">
               Get started
             </ButtonLink>
-          </div>
+          </Reveal>
         </section>
       </main>
 
