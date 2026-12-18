@@ -1,19 +1,28 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+import Link from "next/link";
+import { Square, Megaphone, Pause, Play, Plus, Trash2, Users } from "lucide-react";
 import {
-  Megaphone,
-  Plus,
-  Play,
-  Pause,
-  Trash2,
-  Calendar,
-  Layers,
-  CheckCircle,
-  HelpCircle,
-  FileText,
-  Volume2
-} from "lucide-react";
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  IconButton,
+  Input,
+  Modal,
+  PageHeader,
+  Select,
+  Skeleton,
+  Textarea,
+  useFeedback,
+} from "@/components/ui";
+import { LANGUAGES, VOICES, campaignTone, humanize, languageLabel, voiceLabel } from "@/lib/display";
+import { sendJson, useLiveData } from "@/lib/use-live-data";
+
+type CampaignStatus = "DRAFT" | "SCHEDULED" | "RUNNING" | "PAUSED" | "COMPLETED";
 
 interface Campaign {
   id: string;
@@ -22,7 +31,7 @@ interface Campaign {
   systemPrompt: string;
   voiceId: string;
   language: string;
-  status: "DRAFT" | "SCHEDULED" | "RUNNING" | "PAUSED" | "COMPLETED";
+  status: CampaignStatus;
   retryAttempts: number;
   callTiming: string;
   createdAt: string;
@@ -35,423 +44,422 @@ interface Campaign {
   };
 }
 
-export default function Campaigns() {
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+const DEFAULT_PROMPT = `You are calling on behalf of ABC Institute.
+Greet the customer by name: {{customer_name}}.
+Explain our course: {{product}}.
+Answer questions clearly and politely.
+If they are interested, offer to book a demo session.
+Never pressure the customer.
+Keep the conversation natural and short.`;
 
-  // Form State
+const FILTERS: { key: "ALL" | CampaignStatus; label: string }[] = [
+  { key: "ALL", label: "All" },
+  { key: "RUNNING", label: "Running" },
+  { key: "PAUSED", label: "Paused" },
+  { key: "DRAFT", label: "Draft" },
+  { key: "COMPLETED", label: "Completed" },
+];
+
+export default function CampaignsPage() {
+  const { toast, confirm } = useFeedback();
+  const { data, setData, loading, error, reload } = useLiveData<Campaign[]>("/api/campaigns", { intervalMs: 20_000 });
+  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("ALL");
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const campaigns = data ?? [];
+  const shown = filter === "ALL" ? campaigns : campaigns.filter((c) => c.status === filter);
+
+  async function updateStatus(camp: Campaign, status: CampaignStatus) {
+    if (status === "COMPLETED") {
+      const ok = await confirm({
+        title: `Stop “${camp.name}”?`,
+        message: "No more calls will be placed for this campaign. Leads and call logs are kept.",
+        confirmLabel: "Stop campaign",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setBusyId(camp.id);
+    try {
+      await sendJson(`/api/campaigns/${camp.id}`, "PUT", { status });
+      // Update locally right away, then refresh counts from the server.
+      setData((list) => list?.map((c) => (c.id === camp.id ? { ...c, status } : c)) ?? list);
+      const verb = { RUNNING: camp.status === "PAUSED" ? "resumed" : "started", PAUSED: "paused", COMPLETED: "stopped" } as Record<string, string>;
+      toast(`Campaign ${verb[status] ?? "updated"}.`);
+      reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not update the campaign.", "bad");
+      reload();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function remove(camp: Campaign) {
+    const ok = await confirm({
+      title: `Delete “${camp.name}”?`,
+      message: `This also deletes its ${camp.stats.totalCustomers} leads and all their call logs. This can't be undone.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusyId(camp.id);
+    try {
+      await sendJson(`/api/campaigns/${camp.id}`, "DELETE");
+      setData((list) => list?.filter((c) => c.id !== camp.id) ?? list);
+      toast("Campaign deleted.");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not delete the campaign.", "bad");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Campaigns"
+        description="Each campaign has its own script, voice, language and calling hours."
+        actions={
+          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
+            New campaign
+          </Button>
+        }
+      />
+
+      {campaigns.length > 0 && (
+        <div className="-mx-4 mb-4 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0" role="tablist" aria-label="Filter by status">
+          {FILTERS.map((f) => {
+            const count = f.key === "ALL" ? campaigns.length : campaigns.filter((c) => c.status === f.key).length;
+            const active = filter === f.key;
+            return (
+              <button
+                key={f.key}
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(f.key)}
+                className={
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium transition-colors " +
+                  (active
+                    ? "border-accent bg-accent-soft text-accent-ink"
+                    : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink")
+                }
+              >
+                {f.label}
+                <span className="tabular text-xs opacity-70">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {error && !data && (
+        <Alert tone="bad" title="Couldn't load campaigns" action={<Button size="sm" onClick={reload}>Try again</Button>}>
+          {error}
+        </Alert>
+      )}
+
+      {loading ? (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-60 rounded-xl" />
+          ))}
+        </div>
+      ) : campaigns.length === 0 && !error ? (
+        <Card>
+          <EmptyState
+            icon={Megaphone}
+            title="No campaigns yet"
+            description="Create a campaign, then import leads into it from the Leads page."
+            action={
+              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
+                New campaign
+              </Button>
+            }
+          />
+        </Card>
+      ) : shown.length === 0 ? (
+        <Card>
+          <EmptyState compact title={`No ${filter.toLowerCase()} campaigns`} />
+        </Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {shown.map((camp) => (
+            <CampaignCard
+              key={camp.id}
+              camp={camp}
+              busy={busyId === camp.id}
+              onStatus={(s) => updateStatus(camp, s)}
+              onDelete={() => remove(camp)}
+            />
+          ))}
+        </div>
+      )}
+
+      <CreateCampaign
+        open={creating}
+        onClose={() => setCreating(false)}
+        onCreated={() => {
+          setCreating(false);
+          setFilter("ALL");
+          toast("Campaign created. Import leads to start calling.");
+          reload();
+        }}
+      />
+    </div>
+  );
+}
+
+function CampaignCard({
+  camp,
+  busy,
+  onStatus,
+  onDelete,
+}: {
+  camp: Campaign;
+  busy: boolean;
+  onStatus: (status: CampaignStatus) => void;
+  onDelete: () => void;
+}) {
+  const { totalCustomers, callsCompleted, callsPending, callsFailed, interestedLeads } = camp.stats;
+  const progress = totalCustomers > 0 ? Math.round((callsCompleted / totalCustomers) * 100) : 0;
+
+  return (
+    <section className="flex min-w-0 flex-col rounded-xl border border-line bg-surface shadow-card">
+      <div className="flex-1 p-4 sm:p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="truncate text-[15px] font-semibold text-ink" title={camp.name}>
+              {camp.name}
+            </h2>
+            <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-2">{camp.description || "No description"}</p>
+          </div>
+          <Badge tone={campaignTone(camp.status)}>{humanize(camp.status)}</Badge>
+        </div>
+
+        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-[13px]">
+          <div className="min-w-0">
+            <dt className="text-ink-3">Language</dt>
+            <dd className="truncate text-ink">{languageLabel(camp.language)}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-ink-3">Voice</dt>
+            <dd className="truncate text-ink">{voiceLabel(camp.voiceId)}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-ink-3">Hours</dt>
+            <dd className="truncate text-ink">{camp.callTiming || "—"}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-ink-3">Retries</dt>
+            <dd className="text-ink">{camp.retryAttempts}</dd>
+          </div>
+        </dl>
+
+        <div className="mt-5">
+          <div className="flex items-baseline justify-between text-[13px]">
+            <span className="text-ink-2">
+              <span className="tabular font-medium text-ink">{callsCompleted}</span> of{" "}
+              <span className="tabular">{totalCustomers}</span> called
+            </span>
+            <span className="tabular text-ink-3">{progress}%</span>
+          </div>
+          <div
+            className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2"
+            role="progressbar"
+            aria-valuenow={progress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Leads called"
+          >
+            <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${progress}%` }} />
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">
+            <span>
+              <span className="tabular text-ink-2">{callsPending}</span> waiting
+            </span>
+            <span>
+              <span className="tabular text-ink-2">{callsFailed}</span> failed
+            </span>
+            <span>
+              <span className="tabular text-ink-2">{interestedLeads}</span> interested
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 border-t border-line px-4 py-3 sm:px-5">
+        {(camp.status === "DRAFT" || camp.status === "SCHEDULED") && (
+          <Button size="sm" variant="primary" icon={<Play size={14} />} loading={busy} onClick={() => onStatus("RUNNING")}>
+            Start
+          </Button>
+        )}
+        {camp.status === "PAUSED" && (
+          <Button size="sm" variant="primary" icon={<Play size={14} />} loading={busy} onClick={() => onStatus("RUNNING")}>
+            Resume
+          </Button>
+        )}
+        {camp.status === "RUNNING" && (
+          <Button size="sm" icon={<Pause size={14} />} loading={busy} onClick={() => onStatus("PAUSED")}>
+            Pause
+          </Button>
+        )}
+        {camp.status !== "COMPLETED" && camp.status !== "DRAFT" && (
+          <Button size="sm" variant="ghost" icon={<Square size={13} />} disabled={busy} onClick={() => onStatus("COMPLETED")}>
+            Stop
+          </Button>
+        )}
+        <Link
+          href={`/customers?campaign=${camp.id}`}
+          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
+        >
+          <Users size={14} /> Leads
+        </Link>
+        <IconButton label={`Delete ${camp.name}`} onClick={onDelete} disabled={busy} className="hover:text-bad">
+          <Trash2 size={16} />
+        </IconButton>
+      </div>
+    </section>
+  );
+}
+
+function CreateCampaign({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState(
-    `You are an AI sales assistant calling on behalf of ABC Institute.\nIntroduce yourself as an AI assistant.\nAddress the customer by name: {{customer_name}}.\nExplain our course: {{product}}.\nAnswer questions professionally.\nIf interested, schedule a demo session.\nNever pressure customers.\nKeep conversations natural and concise.`
-  );
-  const [voiceId, setVoiceId] = useState("meera");
+  const [systemPrompt, setSystemPrompt] = useState(DEFAULT_PROMPT);
   const [language, setLanguage] = useState("hi-IN");
+  const [voiceId, setVoiceId] = useState("meera");
   const [callTiming, setCallTiming] = useState("9:00 AM - 6:00 PM");
   const [retryAttempts, setRetryAttempts] = useState(3);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // Fetch campaigns
-  async function loadCampaigns() {
-    try {
-      const res = await fetch("/api/campaigns");
-      if (res.ok) {
-        const data = await res.json();
-        setCampaigns(data);
-      }
-    } catch (err) {
-      console.error("Error loading campaigns:", err);
-    } finally {
-      setLoading(false);
-    }
+  function reset() {
+    setName("");
+    setDescription("");
+    setSystemPrompt(DEFAULT_PROMPT);
+    setLanguage("hi-IN");
+    setVoiceId("meera");
+    setCallTiming("9:00 AM - 6:00 PM");
+    setRetryAttempts(3);
+    setError(null);
   }
 
-  useEffect(() => {
-    loadCampaigns();
-  }, []);
-
-  // Update campaign status (Start, Pause, Resume, Stop)
-  async function updateStatus(id: string, newStatus: string) {
-    try {
-      const res = await fetch(`/api/campaigns/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) {
-        loadCampaigns();
-      }
-    } catch (err) {
-      console.error("Error updating campaign status:", err);
-    }
-  }
-
-  // Delete campaign
-  async function deleteCampaign(id: string) {
-    if (!confirm("Are you sure you want to delete this campaign? This will delete all linked customers and call logs.")) return;
-    try {
-      const res = await fetch(`/api/campaigns/${id}`, {
-        method: "DELETE",
-      });
-      if (res.ok) {
-        loadCampaigns();
-      }
-    } catch (err) {
-      console.error("Error deleting campaign:", err);
-    }
-  }
-
-  // Submit form
-  async function handleCreate(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name || !systemPrompt) return;
-
+    if (!name.trim() || !systemPrompt.trim()) {
+      setError("Give the campaign a name and a script.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
     try {
-      setSaving(true);
-      const res = await fetch("/api/campaigns", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          description,
-          systemPrompt,
-          voiceId,
-          language,
-          callTiming,
-          retryAttempts,
-        }),
+      await sendJson("/api/campaigns", "POST", {
+        name: name.trim(),
+        description: description.trim(),
+        systemPrompt,
+        voiceId,
+        language,
+        callTiming,
+        retryAttempts,
       });
-
-      if (res.ok) {
-        setIsModalOpen(false);
-        // Reset form
-        setName("");
-        setDescription("");
-        setVoiceId("meera");
-        setLanguage("hi-IN");
-        loadCampaigns();
-      }
+      reset();
+      onCreated();
     } catch (err) {
-      console.error("Error creating campaign:", err);
+      setError(err instanceof Error ? err.message : "Could not create the campaign.");
     } finally {
       setSaving(false);
     }
   }
 
-  const voicePresets = [
-    { id: "meera", name: "Meera (Hindi - Female)", lang: "hi-IN" },
-    { id: "arvind", name: "Arvind (Hindi/English - Male)", lang: "hi-IN" },
-    { id: "pavithra", name: "Pavithra (Tamil - Female)", lang: "ta-IN" },
-    { id: "lalitha", name: "Lalitha (Telugu - Female)", lang: "te-IN" },
-    { id: "gitika", name: "Gitika (Bengali - Female)", lang: "bn-IN" },
-    { id: "suvarna", name: "Suvarna (Marathi - Female)", lang: "mr-IN" },
-    { id: "kavya", name: "Kavya (Kannada - Female)", lang: "kn-IN" },
-    { id: "prathibha", name: "Prathibha (Malayalam - Female)", lang: "ml-IN" },
-  ];
-
-  const languages = [
-    { code: "hi-IN", name: "Hindi (हिंदी)" },
-    { code: "en-IN", name: "Indian English" },
-    { code: "ta-IN", name: "Tamil (தமிழ்)" },
-    { code: "te-IN", name: "Telugu (తెలుగు)" },
-    { code: "bn-IN", name: "Bengali (বাংলা)" },
-    { code: "mr-IN", name: "Marathi (मराठी)" },
-    { code: "kn-IN", name: "Kannada (ಕನ್ನಡ)" },
-    { code: "ml-IN", name: "Malayalam (മലയാളം)" },
-  ];
-
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <Megaphone className="text-indigo-400" size={22} />
-            Campaign Management
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">Configure calling guidelines, prompts, retry counts, and target voice styles.</p>
-        </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg transition-all"
-        >
-          <Plus size={16} />
-          Create Campaign
-        </button>
-      </div>
-
-      {/* Campaigns Listing */}
-      {loading ? (
-        <div className="flex justify-center py-20">
-          <div className="h-8 w-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-        </div>
-      ) : campaigns.length === 0 ? (
-        <div className="p-12 text-center rounded-2xl bg-slate-900 border border-slate-800 text-slate-500">
-          No campaigns found. Click "Create Campaign" to get started.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-          {campaigns.map((camp) => (
-            <div
-              key={camp.id}
-              className="p-6 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col justify-between hover:border-slate-700 transition-all duration-300 relative group"
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="New campaign"
+      description="You can import leads into it once it's created."
+      size="lg"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form="create-campaign" loading={saving}>
+            Create campaign
+          </Button>
+        </>
+      }
+    >
+      <form id="create-campaign" onSubmit={submit} className="space-y-4">
+        {error && <Alert tone="bad">{error}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" htmlFor="c-name">
+            <Input id="c-name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. June site visits" />
+          </Field>
+          <Field label="Description" htmlFor="c-desc" aside="Optional">
+            <Input id="c-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What this campaign is for" />
+          </Field>
+          <Field label="Language" htmlFor="c-lang">
+            <Select
+              id="c-lang"
+              value={language}
+              onChange={(e) => {
+                setLanguage(e.target.value);
+                const match = VOICES.find((v) => v.lang === e.target.value);
+                if (match) setVoiceId(match.id);
+              }}
             >
-              {/* Campaign Header Details */}
-              <div>
-                <div className="flex items-center justify-between mb-4">
-                  {/* Status Badge */}
-                  <span
-                    className={`px-3 py-1 rounded-full text-[10px] font-extrabold tracking-wider uppercase ${
-                      camp.status === "RUNNING"
-                        ? "bg-emerald-950/40 border border-emerald-800 text-emerald-400"
-                        : camp.status === "PAUSED"
-                        ? "bg-amber-950/40 border border-amber-800 text-amber-400"
-                        : camp.status === "COMPLETED"
-                        ? "bg-indigo-950/40 border border-indigo-800 text-indigo-400"
-                        : "bg-slate-800 border border-slate-700 text-slate-400"
-                    }`}
-                  >
-                    {camp.status}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => deleteCampaign(camp.id)}
-                      className="p-2 rounded-lg text-slate-500 hover:bg-slate-800 hover:text-rose-400 transition-colors"
-                      title="Delete Campaign"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-
-                <h3 className="font-bold text-slate-200 group-hover:text-indigo-400 transition-colors">{camp.name}</h3>
-                <p className="text-xs text-slate-400 mt-1 line-clamp-2 min-h-[32px]">{camp.description || "No description provided."}</p>
-
-                {/* Grid info */}
-                <div className="grid grid-cols-2 gap-4 my-5 p-3.5 bg-slate-950/50 rounded-xl border border-slate-850/60">
-                  <div className="flex flex-col">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase">Language</span>
-                    <span className="text-xs font-semibold text-slate-350 mt-0.5">
-                      {languages.find((l) => l.code === camp.language)?.name || camp.language}
-                    </span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase">Voice Preset</span>
-                    <span className="text-xs font-semibold text-slate-350 mt-0.5 flex items-center gap-1">
-                      <Volume2 size={12} className="text-indigo-400" />
-                      {voicePresets.find((v) => v.id === camp.voiceId)?.name.split(" (")[0] || camp.voiceId}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Campaign Progress Aggregations */}
-                <div className="space-y-2 mt-4">
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span className="text-slate-450">Calling Ingestion Queue</span>
-                    <span className="text-slate-300">
-                      {camp.stats.callsCompleted}/{camp.stats.totalCustomers} Connected
-                    </span>
-                  </div>
-                  {/* Progress Bar */}
-                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                    <div
-                      className="bg-indigo-500 h-full rounded-full transition-all duration-500"
-                      style={{
-                        width: `${
-                          camp.stats.totalCustomers > 0
-                            ? (camp.stats.callsCompleted / camp.stats.totalCustomers) * 100
-                            : 0
-                        }%`,
-                      }}
-                    ></div>
-                  </div>
-
-                  {/* Micro Grid stats */}
-                  <div className="flex justify-between items-center text-[10px] font-bold text-slate-500 uppercase pt-2">
-                    <span>Pending: {camp.stats.callsPending}</span>
-                    <span className="text-rose-450">Failed: {camp.stats.callsFailed}</span>
-                    <span className="text-violet-400">Leads: {camp.stats.interestedLeads}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Status Controls */}
-              <div className="border-t border-slate-850 mt-6 pt-4 flex gap-2">
-                {camp.status !== "RUNNING" && camp.status !== "COMPLETED" && (
-                  <button
-                    onClick={() => updateStatus(camp.id, "RUNNING")}
-                    className="flex-1 py-2 text-xs font-bold rounded-xl bg-indigo-600/10 border border-indigo-500/20 hover:bg-indigo-600 text-indigo-400 hover:text-white flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <Play size={12} />
-                    Start Campaign
-                  </button>
-                )}
-                {camp.status === "RUNNING" && (
-                  <button
-                    onClick={() => updateStatus(camp.id, "PAUSED")}
-                    className="flex-1 py-2 text-xs font-bold rounded-xl bg-amber-600/10 border border-amber-500/20 hover:bg-amber-600 text-amber-400 hover:text-white flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <Pause size={12} />
-                    Pause Campaign
-                  </button>
-                )}
-                {camp.status === "PAUSED" && (
-                  <button
-                    onClick={() => updateStatus(camp.id, "RUNNING")}
-                    className="flex-1 py-2 text-xs font-bold rounded-xl bg-emerald-600/10 border border-emerald-500/20 hover:bg-emerald-600 text-emerald-400 hover:text-white flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <Play size={12} />
-                    Resume Campaign
-                  </button>
-                )}
-                {camp.status !== "COMPLETED" && (
-                  <button
-                    onClick={() => updateStatus(camp.id, "COMPLETED")}
-                    className="px-4 py-2 text-xs font-bold rounded-xl bg-slate-800 border border-slate-700 hover:bg-slate-700 hover:text-indigo-400 transition-all"
-                  >
-                    Stop
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {languageLabel(l.code)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Voice" htmlFor="c-voice">
+            <Select id="c-voice" value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
+              {VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} — {v.detail}
+                </option>
+              ))}
+            </Select>
+          </Field>
         </div>
-      )}
-
-      {/* Creation Modal Wizard */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          {/* Backdrop */}
-          <div onClick={() => setIsModalOpen(false)} className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm"></div>
-
-          {/* Modal Container */}
-          <div className="relative bg-slate-900 border border-slate-800 w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden animate-zoom-in">
-            <div className="px-6 py-4 bg-slate-850 border-b border-slate-800 flex justify-between items-center">
-              <h2 className="font-bold text-slate-100 flex items-center gap-2">
-                <Layers size={18} className="text-indigo-400" />
-                Configure New Campaign
-              </h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white font-bold text-sm">✕</button>
-            </div>
-
-            <form onSubmit={handleCreate} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Campaign Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Summer Batch Inbound Followups"
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Description</label>
-                  <input
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Brief objective details"
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Language</label>
-                  <select
-                    value={language}
-                    onChange={(e) => {
-                      setLanguage(e.target.value);
-                      // Auto switch matching voice
-                      const matchVoice = voicePresets.find((v) => v.lang === e.target.value);
-                      if (matchVoice) setVoiceId(matchVoice.id);
-                    }}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                  >
-                    {languages.map((l) => (
-                      <option key={l.code} value={l.code}>{l.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Sarvam Voice Preset</label>
-                  <select
-                    value={voiceId}
-                    onChange={(e) => setVoiceId(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                  >
-                    {voicePresets.map((v) => (
-                      <option key={v.id} value={v.id}>{v.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-between">
-                  <span>AI Agent System Prompt *</span>
-                  <span className="text-[10px] font-medium text-slate-500 normal-case">
-                    Inject fields using <code>{"{{customer_name}}"}</code>, <code>{"{{product}}"}</code>, <code>{"{{city}}"}</code>
-                  </span>
-                </label>
-                <textarea
-                  required
-                  rows={6}
-                  value={systemPrompt}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
-                  className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-650 focus:outline-none focus:border-indigo-500 text-sm font-mono leading-relaxed"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Calling Hours</label>
-                  <input
-                    type="text"
-                    value={callTiming}
-                    onChange={(e) => setCallTiming(e.target.value)}
-                    placeholder="e.g. 9:00 AM - 6:00 PM"
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Max Retry Attempts</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={5}
-                    value={retryAttempts}
-                    onChange={(e) => setRetryAttempts(Number(e.target.value))}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="border-t border-slate-850 pt-4 mt-6 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-5 py-2.5 rounded-xl bg-slate-850 border border-slate-800 text-slate-350 hover:bg-slate-800 hover:text-slate-100 text-sm font-semibold transition-all"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-semibold text-sm hover:from-indigo-500 hover:to-purple-500 shadow-lg disabled:opacity-50 transition-all"
-                >
-                  {saving ? "Creating..." : "Save Campaign"}
-                </button>
-              </div>
-            </form>
-          </div>
+        <Field
+          label="Script"
+          htmlFor="c-prompt"
+          hint={
+            <>
+              Use <code className="font-mono">{"{{customer_name}}"}</code>, <code className="font-mono">{"{{product}}"}</code> and{" "}
+              <code className="font-mono">{"{{city}}"}</code> to fill in details for each lead.
+            </>
+          }
+        >
+          <Textarea
+            id="c-prompt"
+            required
+            rows={7}
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+            className="font-mono text-[13px]"
+          />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Calling hours" htmlFor="c-hours">
+            <Input id="c-hours" value={callTiming} onChange={(e) => setCallTiming(e.target.value)} placeholder="9:00 AM - 6:00 PM" />
+          </Field>
+          <Field label="Retries if not answered" htmlFor="c-retry" hint="Between 1 and 5.">
+            <Input
+              id="c-retry"
+              type="number"
+              min={1}
+              max={5}
+              value={retryAttempts}
+              onChange={(e) => setRetryAttempts(Math.min(5, Math.max(1, Number(e.target.value) || 1)))}
+            />
+          </Field>
         </div>
-      )}
-    </div>
+      </form>
+    </Modal>
   );
 }

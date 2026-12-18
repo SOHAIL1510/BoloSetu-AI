@@ -15,6 +15,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (typeof password !== "string" || password.length < 6) {
+      return NextResponse.json(
+        { error: "weak_password", message: "Your password needs at least 6 characters." },
+        { status: 400 }
+      );
+    }
+
     // Check if email already registered
     const existingUser = await prisma.user.findUnique({
       where: { email },

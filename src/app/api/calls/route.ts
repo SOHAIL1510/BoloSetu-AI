@@ -17,6 +17,8 @@ export async function GET(req: NextRequest) {
     const campaignId = searchParams.get("campaignId");
     const status = searchParams.get("status");
     const callLogId = searchParams.get("callLogId");
+    const limitParam = Number(searchParams.get("limit"));
+    const limit = Number.isInteger(limitParam) && limitParam > 0 ? Math.min(limitParam, 200) : undefined;
 
     if (callLogId) {
       const callLog = await prisma.callLog.findFirst({
@@ -40,6 +42,7 @@ export async function GET(req: NextRequest) {
         ],
       },
       orderBy: { createdAt: "desc" },
+      take: limit,
       include: {
         customer: true,
         campaign: {

@@ -1,26 +1,177 @@
 @import "tailwindcss";
 
+/*
+ * BoloSetu colour system.
+ * One accent (teal), warm neutrals, muted status colours. Every colour used in
+ * components comes from these tokens, so light and dark mode stay in step.
+ * Dark mode follows the operating system setting.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+  color-scheme: light;
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --bg: #f6f5f2;
+  --surface: #ffffff;
+  --surface-2: #f1f0ec;
+  --border: #e4e2dc;
+  --border-strong: #cfccc4;
+
+  --ink: #1c1c1a;
+  --ink-2: #5c5b57;
+  --ink-3: #8a8883;
+
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-soft: #e2f0ee;
+  --accent-ink: #0f6b63;
+  --on-accent: #ffffff;
+
+  --good: #15803d;
+  --good-soft: #e3f3e8;
+  --warn: #9a5b06;
+  --warn-soft: #fbf0d9;
+  --bad: #b42318;
+  --bad-soft: #fbe8e5;
+  --info: #1d5fa8;
+  --info-soft: #e5edf8;
+
+  /* Charts (validated with the dataviz palette checker) */
+  --chart-bar: #0d9488;
+  --chart-pos: #257de0;
+  --chart-mid: #b4b2ab;
+  --chart-neg: #ec4647;
+  --chart-grid: #ebe9e4;
+  --chart-axis: #8a8883;
+
+  --ring: rgba(15, 118, 110, 0.35);
+  --shadow: 0 1px 2px rgba(28, 28, 26, 0.04), 0 1px 1px rgba(28, 28, 26, 0.03);
+  --shadow-lg: 0 12px 32px rgba(28, 28, 26, 0.14);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: dark;
+
+    --bg: #121413;
+    --surface: #1a1d1c;
+    --surface-2: #222624;
+    --border: #2c302e;
+    --border-strong: #3d423f;
+
+    --ink: #ecedea;
+    --ink-2: #a5a9a4;
+    --ink-3: #7a7f7a;
+
+    --accent: #2fb3a3;
+    --accent-hover: #4cc4b5;
+    --accent-soft: rgba(47, 179, 163, 0.14);
+    --accent-ink: #5ccfc0;
+    --on-accent: #04211d;
+
+    --good: #5cc77d;
+    --good-soft: rgba(92, 199, 125, 0.13);
+    --warn: #e2b04e;
+    --warn-soft: rgba(226, 176, 78, 0.13);
+    --bad: #f07a6c;
+    --bad-soft: rgba(240, 122, 108, 0.13);
+    --info: #7fb0ee;
+    --info-soft: rgba(127, 176, 238, 0.13);
+
+    --chart-bar: #2fb3a3;
+    --chart-pos: #338ced;
+    --chart-mid: #5a605c;
+    --chart-neg: #eb6263;
+    --chart-grid: #2a2e2c;
+    --chart-axis: #7a7f7a;
+
+    --ring: rgba(47, 179, 163, 0.4);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
   }
 }
 
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-on-accent: var(--on-accent);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --shadow-card: var(--shadow);
+  --shadow-pop: var(--shadow-lg);
+}
+
+html {
+  background: var(--bg);
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* Visible, consistent keyboard focus everywhere */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+/* Numbers that sit in columns line up */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Small, quick entrance used for drawers and dialogs */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes slide-in-right {
+  from { transform: translateX(16px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes slide-in-left {
+  from { transform: translateX(-16px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes speak {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+.animate-rise { animation: rise 160ms ease-out both; }
+.animate-in-right { animation: slide-in-right 180ms ease-out both; }
+.animate-in-left { animation: slide-in-left 180ms ease-out both; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }

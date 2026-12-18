@@ -1,20 +1,26 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { Suspense, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Papa from "papaparse";
+import { Download, FileUp, Search, Upload, Users } from "lucide-react";
 import {
-  Upload,
-  Download,
-  AlertCircle,
-  CheckCircle2,
-  Users,
-  Search,
-  ChevronRight,
-  Database,
-  Building,
-  MapPin,
-  Sparkles
-} from "lucide-react";
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  LoadingRows,
+  PageHeader,
+  Select,
+  cx,
+  useFeedback,
+} from "@/components/ui";
+import { customerTone, humanize } from "@/lib/display";
+import { sendJson, useLiveData } from "@/lib/use-live-data";
 
 interface Campaign {
   id: string;
@@ -30,339 +36,403 @@ interface Customer {
   city: string | null;
   product: string | null;
   status: string;
+  campaignId: string;
   campaign: { name: string };
 }
 
-export default function CustomerImport() {
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [selectedCampaignId, setSelectedCampaignId] = useState("");
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [loading, setLoading] = useState(true);
+interface ImportResult {
+  stats: { totalRows: number; imported: number; failed: number };
+  errors: { row: number; name: string; phone: string; reason: string }[];
+}
 
-  // File Upload State
-  const [fileName, setFileName] = useState("");
-  const [importStats, setImportStats] = useState<{
-    totalRows: number;
-    imported: number;
-    failed: number;
-  } | null>(null);
-  const [importErrors, setImportErrors] = useState<{ row: number; name: string; phone: string; reason: string }[]>([]);
-  const [isUploading, setIsUploading] = useState(false);
+const STATUSES = ["ALL", "PENDING", "IN_PROGRESS", "COMPLETED", "FAILED"] as const;
 
-  // Search Filter state
-  const [searchQuery, setSearchQuery] = useState("");
+const TEMPLATE =
+  "Name,Phone Number,Email,Company,City,Product Interested,Previous Interaction,Notes\n" +
+  "Arjun Mehta,+919876543210,arjun@example.com,Mehta Tech,Mumbai,Python bootcamp,Signed up on website,Prefers evenings\n" +
+  "Sneha Rao,9812345678,sneha@example.com,,Delhi,React training,,Wants the morning batch\n";
 
-  // Load campaigns and existing customers
-  async function loadData() {
-    try {
-      const campRes = await fetch("/api/campaigns");
-      if (campRes.ok) {
-        const campData = await campRes.json();
-        setCampaigns(campData);
-        if (campData.length > 0) setSelectedCampaignId(campData[0].id);
-      }
+function downloadTemplate() {
+  const url = URL.createObjectURL(new Blob([TEMPLATE], { type: "text/csv;charset=utf-8;" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "bolosetu-leads-template.csv";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
 
-      const custRes = await fetch("/api/customers");
-      if (custRes.ok) {
-        const custData = await custRes.json();
-        setCustomers(custData);
-      }
-    } catch (err) {
-      console.error("Error loading data:", err);
-    } finally {
-      setLoading(false);
-    }
+export default function LeadsPage() {
+  return (
+    <Suspense fallback={<LoadingRows rows={6} />}>
+      <Leads />
+    </Suspense>
+  );
+}
+
+function Leads() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const campaignFilter = params.get("campaign") ?? "";
+
+  const campaigns = useLiveData<Campaign[]>("/api/campaigns", { intervalMs: 0 });
+  const customers = useLiveData<Customer[]>("/api/customers", { intervalMs: 30_000 });
+
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<(typeof STATUSES)[number]>("ALL");
+
+  function setCampaignFilter(id: string) {
+    const next = new URLSearchParams(params.toString());
+    if (id) next.set("campaign", id);
+    else next.delete("campaign");
+    router.replace(next.size ? `${pathname}?${next}` : pathname, { scroll: false });
   }
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  // Download Sample CSV Helper
-  const downloadTemplate = () => {
-    const csvContent =
-      "Name,Phone Number,Email,Company,City,Product Interested,Previous Interaction,Notes\n" +
-      "Arjun Mehta,+919876543210,arjun@company.com,Mehta Tech,Mumbai,Python BootCamp,Signed up on website,High intent lead\n" +
-      "Sneha Rao,9812345678,sneha@gmail.com,Student,Delhi,React Training,,Wants morning batch\n" +
-      "John Doe,,john@doe.com,,,Data Science,,INVALID ROW (MISSING PHONE)\n" +
-      "Priya Patel,+919812345678,priya@yahoo.com,TCS,Mumbai,Full Stack Development,,DUPLICATE ROW (SAME AS PRIYA IN SEED DATA)";
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", "bolosetu_customer_import_template.csv");
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // CSV File Upload Handlers
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setFileName(file.name);
-    setImportStats(null);
-    setImportErrors([]);
-
-    if (!selectedCampaignId) {
-      alert("Please select a target campaign first!");
-      return;
-    }
-
-    setIsUploading(true);
-
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: async (results) => {
-        try {
-          const response = await fetch("/api/customers", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              campaignId: selectedCampaignId,
-              customers: results.data,
-            }),
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            setImportStats(data.stats);
-            setImportErrors(data.errors);
-            // Refresh customer listings
-            loadData();
-          } else {
-            const errData = await response.json();
-            alert(`Error: ${errData.error}`);
-          }
-        } catch (err: any) {
-          alert(`Network upload failed: ${err.message}`);
-        } finally {
-          setIsUploading(false);
-        }
-      },
+  const list = useMemo(() => customers.data ?? [], [customers.data]);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return list.filter((c) => {
+      if (campaignFilter && c.campaignId !== campaignFilter) return false;
+      if (status !== "ALL" && c.status !== status) return false;
+      if (!q) return true;
+      return [c.name, c.phone, c.email, c.company, c.city, c.product].some((v) => v?.toLowerCase().includes(q));
     });
-  };
+  }, [list, query, status, campaignFilter]);
 
-  const filteredCustomers = customers.filter(
-    (c) =>
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.phone.includes(searchQuery) ||
-      (c.company && c.company.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (c.city && c.city.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  const hasCampaigns = (campaigns.data?.length ?? 0) > 0;
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <Users className="text-indigo-400" size={22} />
-            Customer Leads Manager
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">Upload calling batches, review validation outputs, and search active customer queues.</p>
-        </div>
-        <button
-          onClick={downloadTemplate}
-          className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-200 transition-all"
+    <div className="space-y-6">
+      <PageHeader
+        title="Leads"
+        description="Import leads from a spreadsheet and see who has been called."
+        actions={
+          <Button icon={<Download size={16} />} onClick={downloadTemplate}>
+            CSV template
+          </Button>
+        }
+      />
+
+      {campaigns.data && !hasCampaigns ? (
+        <Alert
+          tone="info"
+          title="Create a campaign first"
+          action={
+            <Link href="/campaigns" className="text-sm font-medium text-accent-ink hover:underline">
+              Go to campaigns
+            </Link>
+          }
         >
-          <Download size={15} />
-          Download CSV Template
-        </button>
+          Leads are always imported into a campaign.
+        </Alert>
+      ) : (
+        <ImportCard
+          campaigns={campaigns.data ?? []}
+          defaultCampaignId={campaignFilter}
+          onImported={() => {
+            customers.reload();
+            campaigns.reload();
+          }}
+        />
+      )}
+
+      <Card
+        flush
+        title={
+          <span>
+            All leads <span className="tabular font-normal text-ink-3">({filtered.length})</span>
+          </span>
+        }
+      >
+        <div className="flex flex-col gap-2 border-b border-line p-3 sm:flex-row sm:items-center sm:px-5">
+          <div className="sm:w-72">
+            <Input
+              leading={<Search size={15} />}
+              type="search"
+              placeholder="Search name, phone, city…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search leads"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:flex">
+            <Select
+              aria-label="Campaign"
+              value={campaignFilter}
+              onChange={(e) => setCampaignFilter(e.target.value)}
+              className="sm:w-52"
+            >
+              <option value="">All campaigns</option>
+              {(campaigns.data ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+            <Select
+              aria-label="Status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value as (typeof STATUSES)[number])}
+              className="sm:w-40"
+            >
+              {STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s === "ALL" ? "Any status" : humanize(s)}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+
+        {customers.loading ? (
+          <div className="p-4 sm:p-5">
+            <LoadingRows rows={5} />
+          </div>
+        ) : customers.error && !customers.data ? (
+          <div className="p-4 sm:p-5">
+            <Alert tone="bad" title="Couldn't load leads" action={<Button size="sm" onClick={customers.reload}>Try again</Button>}>
+              {customers.error}
+            </Alert>
+          </div>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={Users}
+            title={list.length === 0 ? "No leads yet" : "No leads match"}
+            description={list.length === 0 ? "Import a CSV above to add your first leads." : "Try a different search or filter."}
+          />
+        ) : (
+          <>
+            {/* Phones: stacked list */}
+            <ul className="divide-y divide-line md:hidden">
+              {filtered.map((c) => (
+                <li key={c.id} className="px-4 py-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-ink">{c.name}</p>
+                      <a href={`tel:${c.phone}`} className="tabular text-[13px] text-ink-2">
+                        {c.phone}
+                      </a>
+                    </div>
+                    <Badge tone={customerTone(c.status)}>{humanize(c.status)}</Badge>
+                  </div>
+                  <p className="mt-1 truncate text-xs text-ink-3">
+                    {[c.campaign.name, c.product, c.city].filter(Boolean).join(" · ")}
+                  </p>
+                </li>
+              ))}
+            </ul>
+
+            {/* Tablets and up: table */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs text-ink-3">
+                    <th className="px-5 py-2.5 font-medium">Name</th>
+                    <th className="px-3 py-2.5 font-medium">Phone</th>
+                    <th className="px-3 py-2.5 font-medium">Campaign</th>
+                    <th className="px-3 py-2.5 font-medium">Interested in</th>
+                    <th className="hidden px-3 py-2.5 font-medium lg:table-cell">City</th>
+                    <th className="px-5 py-2.5 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {filtered.map((c) => (
+                    <tr key={c.id} className="hover:bg-surface-2/60">
+                      <td className="max-w-[220px] px-5 py-3">
+                        <p className="truncate font-medium text-ink">{c.name}</p>
+                        {(c.email || c.company) && (
+                          <p className="truncate text-xs text-ink-3">{[c.company, c.email].filter(Boolean).join(" · ")}</p>
+                        )}
+                      </td>
+                      <td className="tabular whitespace-nowrap px-3 py-3 text-ink-2">{c.phone}</td>
+                      <td className="max-w-[180px] truncate px-3 py-3 text-ink-2">{c.campaign.name}</td>
+                      <td className="max-w-[180px] truncate px-3 py-3 text-ink-2">{c.product || "—"}</td>
+                      <td className="hidden px-3 py-3 text-ink-2 lg:table-cell">{c.city || "—"}</td>
+                      <td className="px-5 py-3">
+                        <Badge tone={customerTone(c.status)}>{humanize(c.status)}</Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function ImportCard({
+  campaigns,
+  defaultCampaignId,
+  onImported,
+}: {
+  campaigns: Campaign[];
+  defaultCampaignId: string;
+  onImported: () => void;
+}) {
+  const { toast } = useFeedback();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [chosen, setChosen] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [fileName, setFileName] = useState("");
+  const [result, setResult] = useState<ImportResult | null>(null);
+
+  // Use the campaign picked here, else the one in the URL, else the newest.
+  const campaignId =
+    (chosen && campaigns.some((c) => c.id === chosen) && chosen) ||
+    (defaultCampaignId && campaigns.some((c) => c.id === defaultCampaignId) && defaultCampaignId) ||
+    campaigns[0]?.id ||
+    "";
+
+  function handleFile(file: File | undefined) {
+    if (!file) return;
+    if (!campaignId) {
+      toast("Pick a campaign first.", "bad");
+      return;
+    }
+    if (!/\.csv$/i.test(file.name) && file.type !== "text/csv") {
+      toast("That isn't a CSV file. Save the sheet as .csv and try again.", "bad");
+      return;
+    }
+    setFileName(file.name);
+    setResult(null);
+    setUploading(true);
+
+    Papa.parse<Record<string, string>>(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: async (parsed) => {
+        try {
+          if (parsed.data.length === 0) throw new Error("The file has no rows.");
+          const data = await sendJson<ImportResult>("/api/customers", "POST", { campaignId, customers: parsed.data });
+          setResult(data);
+          toast(
+            data.stats.imported > 0
+              ? `Imported ${data.stats.imported} lead${data.stats.imported === 1 ? "" : "s"}.`
+              : "No new leads were imported.",
+            data.stats.imported > 0 ? "good" : "info"
+          );
+          onImported();
+        } catch (err) {
+          toast(err instanceof Error ? err.message : "Upload failed.", "bad");
+        } finally {
+          setUploading(false);
+          // Let the same file be chosen again after fixing it.
+          if (inputRef.current) inputRef.current.value = "";
+        }
+      },
+      error: (err) => {
+        setUploading(false);
+        toast(`Couldn't read the file: ${err.message}`, "bad");
+      },
+    });
+  }
+
+  return (
+    <Card title="Import leads" description="Phone numbers are cleaned up, and duplicates are skipped.">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+        <div className="space-y-4">
+          <Field label="Add to campaign" htmlFor="import-campaign">
+            <Select id="import-campaign" value={campaignId} onChange={(e) => setChosen(e.target.value)} disabled={campaigns.length === 0}>
+              {campaigns.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <ul className="space-y-1.5 text-[13px] text-ink-2">
+            <li>• Columns must match the CSV template.</li>
+            <li>• Numbers need 9–15 digits; spaces and brackets are removed.</li>
+            <li>• A number already in the campaign is skipped.</li>
+            <li>• New leads wait in the queue until the campaign runs.</li>
+          </ul>
+        </div>
+
+        <label
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            handleFile(e.dataTransfer.files?.[0]);
+          }}
+          className={cx(
+            "flex min-h-40 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors",
+            dragging ? "border-accent bg-accent-soft" : "border-line-strong hover:border-accent hover:bg-surface-2/60",
+            (uploading || campaigns.length === 0) && "pointer-events-none opacity-60"
+          )}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="sr-only"
+            disabled={uploading || campaigns.length === 0}
+            onChange={(e) => handleFile(e.target.files?.[0])}
+          />
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-2 text-ink-2">
+            {uploading ? <Upload size={18} className="animate-pulse" /> : <FileUp size={18} />}
+          </span>
+          <span className="text-sm font-medium text-ink">
+            {uploading ? `Importing ${fileName}…` : (
+              <>
+                <span className="text-accent-ink">Choose a CSV file</span>
+                <span className="hidden sm:inline"> or drop it here</span>
+              </>
+            )}
+          </span>
+          <span className="text-xs text-ink-3">Up to 10 MB</span>
+        </label>
       </div>
 
-      {/* Upload Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl lg:col-span-2 space-y-6">
-          <h3 className="font-semibold text-sm text-slate-350 flex items-center gap-2">
-            <Upload size={16} className="text-indigo-400" />
-            Ingest Outbound Calling Batch (CSV)
-          </h3>
-
-          <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Assign to Campaign</label>
-              <select
-                value={selectedCampaignId}
-                onChange={(e) => setSelectedCampaignId(e.target.value)}
-                className="w-full sm:max-w-md px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-              >
-                {campaigns.length === 0 ? (
-                  <option value="">No campaigns available - Create one first!</option>
-                ) : (
-                  campaigns.map((camp) => (
-                    <option key={camp.id} value={camp.id}>{camp.name}</option>
-                  ))
-                )}
-              </select>
-            </div>
-
-            {/* Drag and Drop Zone */}
-            <div className="relative border-2 border-dashed border-slate-850 hover:border-indigo-500/50 rounded-2xl p-10 text-center transition-colors group cursor-pointer bg-slate-950/20">
-              <input
-                type="file"
-                accept=".csv"
-                disabled={campaigns.length === 0}
-                onChange={handleFileUpload}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-              />
-              <div className="flex flex-col items-center justify-center gap-3">
-                <div className="bg-slate-855 p-3 rounded-full text-slate-400 group-hover:text-indigo-400 transition-colors">
-                  <Upload size={24} />
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-slate-200">
-                    {isUploading ? "Uploading & Ingesting..." : fileName || "Select or Drag CSV file"}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">Accepts standard .csv formats up to 10MB</p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Import Statistics Diagnostics */}
-          {importStats && (
-            <div className="p-5 rounded-xl bg-slate-950/60 border border-slate-850 space-y-4 animate-fade-in">
-              <h4 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Upload Diagnostics Result</h4>
-              <div className="grid grid-cols-3 gap-4 text-center">
-                <div className="p-3 bg-slate-900 border border-slate-850 rounded-lg">
-                  <p className="text-[10px] text-slate-500 font-bold uppercase">Rows Processed</p>
-                  <p className="text-lg font-bold text-slate-200 mt-1">{importStats.totalRows}</p>
-                </div>
-                <div className="p-3 bg-emerald-950/25 border border-emerald-900/40 rounded-lg">
-                  <p className="text-[10px] text-emerald-500 font-bold uppercase">Ingested Successfully</p>
-                  <p className="text-lg font-bold text-emerald-400 mt-1">{importStats.imported}</p>
-                </div>
-                <div className="p-3 bg-rose-950/25 border border-rose-900/40 rounded-lg">
-                  <p className="text-[10px] text-rose-500 font-bold uppercase">Validation Failed</p>
-                  <p className="text-lg font-bold text-rose-400 mt-1">{importStats.failed}</p>
-                </div>
-              </div>
-
-              {/* Errors report */}
-              {importErrors.length > 0 && (
-                <div className="space-y-2 mt-4 max-h-[220px] overflow-y-auto pr-1">
-                  <p className="text-xs font-semibold text-rose-450 flex items-center gap-1.5">
-                    <AlertCircle size={14} />
-                    Failed Rows Diagnostic Logs:
-                  </p>
-                  <div className="divide-y divide-slate-900 border border-slate-900 rounded-lg overflow-hidden text-xs">
-                    {importErrors.map((err, idx) => (
-                      <div key={idx} className="p-3 bg-slate-900 flex justify-between gap-4">
-                        <div>
-                          <span className="text-[10px] bg-rose-950 text-rose-400 px-1.5 py-0.5 rounded mr-2 font-mono">Row {err.row}</span>
-                          <span className="font-semibold text-slate-200">{err.name || "Unknown"}</span>
-                          <span className="text-slate-500 font-mono ml-2">({err.phone || "No phone"})</span>
-                        </div>
-                        <span className="text-rose-400 text-xs">{err.reason}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+      {result && (
+        <div className="mt-5 space-y-3 border-t border-line pt-4">
+          <p className="text-sm text-ink">
+            <span className="font-medium">{fileName}</span>:{" "}
+            <span className="text-good">{result.stats.imported} imported</span>
+            {result.stats.failed > 0 && (
+              <>
+                , <span className="text-bad">{result.stats.failed} skipped</span>
+              </>
+            )}{" "}
+            <span className="text-ink-3">of {result.stats.totalRows} rows</span>
+          </p>
+          {result.errors.length > 0 && (
+            <div className="max-h-60 overflow-y-auto rounded-lg border border-line">
+              <table className="w-full text-left text-[13px]">
+                <thead className="sticky top-0 bg-surface-2 text-xs text-ink-3">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Row</th>
+                    <th className="px-3 py-2 font-medium">Lead</th>
+                    <th className="px-3 py-2 font-medium">Why it was skipped</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {result.errors.map((err) => (
+                    <tr key={err.row}>
+                      <td className="tabular px-3 py-2 text-ink-3">{err.row + 1}</td>
+                      <td className="px-3 py-2 text-ink">
+                        {err.name || "Unnamed"}
+                        <span className="tabular block text-xs text-ink-3">{err.phone || "No phone"}</span>
+                      </td>
+                      <td className="px-3 py-2 text-bad">{err.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
-
-        {/* Info Box */}
-        <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-4">
-          <h3 className="font-semibold text-sm text-slate-350 flex items-center gap-2">
-            <Sparkles size={15} className="text-amber-400" />
-            Ingestion Pipeline Rules
-          </h3>
-          <ul className="text-xs text-slate-400 space-y-3 list-disc pl-4 leading-relaxed">
-            <li><strong>Required Headers</strong>: Make sure the file matches the headers of our downloadable template.</li>
-            <li><strong>Phone Numbers</strong>: Checked for standard lengths (9-15 digits). Automatically stripped of whitespace or parentheses.</li>
-            <li><strong>Duplicate Checker</strong>: Duplicate phone entries are filtered out within the batch. Additionally, we cross-reference the campaign database to prevent duplicates.</li>
-            <li><strong>AI Ready</strong>: Imported entries are placed in the calling queue with "PENDING" status, ready for the Call Simulator.</li>
-          </ul>
-        </div>
-      </div>
-
-      {/* Customer Leads Listings */}
-      <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <h3 className="font-semibold text-sm text-slate-350 flex items-center gap-2">
-            <Database size={16} className="text-indigo-400" />
-            Customer Leads Queue ({filteredCustomers.length})
-          </h3>
-
-          {/* Search box */}
-          <div className="relative w-full sm:max-w-xs">
-            <input
-              type="text"
-              placeholder="Search leads by name, phone, city..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-950 border border-slate-850 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs"
-            />
-            <Search className="absolute left-3.5 top-3.5 text-slate-600" size={13} />
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="flex justify-center py-10">
-            <div className="h-6 w-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-          </div>
-        ) : filteredCustomers.length === 0 ? (
-          <div className="p-8 text-center text-slate-500 text-xs border border-slate-850 rounded-xl bg-slate-950/20">
-            No customer leads found matching queries.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-slate-850 text-slate-500 font-bold uppercase tracking-wider">
-                  <th className="pb-3 px-4">Lead Name</th>
-                  <th className="pb-3 px-4">Phone Number</th>
-                  <th className="pb-3 px-4">Campaign</th>
-                  <th className="pb-3 px-4">Company & City</th>
-                  <th className="pb-3 px-4">Interest Product</th>
-                  <th className="pb-3 px-4 text-center">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-850/60">
-                {filteredCustomers.map((cust) => (
-                  <tr key={cust.id} className="hover:bg-slate-950/40 transition-colors group">
-                    <td className="py-3 px-4 font-bold text-slate-200 group-hover:text-indigo-400 transition-colors">
-                      {cust.name}
-                      {cust.email && <span className="block text-[10px] text-slate-500 font-medium normal-case mt-0.5">{cust.email}</span>}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-400">{cust.phone}</td>
-                    <td className="py-3 px-4 text-slate-350 font-medium">{cust.campaign.name}</td>
-                    <td className="py-3 px-4 text-slate-400">
-                      <div className="flex items-center gap-1">
-                        <Building size={11} className="text-slate-600" />
-                        <span>{cust.company || "—"}</span>
-                      </div>
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <MapPin size={11} className="text-slate-600" />
-                        <span className="text-[10px] text-slate-500">{cust.city || "—"}</span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-indigo-300 font-medium">{cust.product || "—"}</td>
-                    <td className="py-3 px-4 text-center">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide inline-block ${
-                          cust.status === "COMPLETED"
-                            ? "bg-emerald-950/40 border border-emerald-900 text-emerald-400"
-                            : cust.status === "FAILED"
-                            ? "bg-rose-950/40 border border-rose-900 text-rose-400"
-                            : "bg-slate-800 border border-slate-700 text-slate-400"
-                        }`}
-                      >
-                        {cust.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </div>
+      )}
+    </Card>
   );
 }

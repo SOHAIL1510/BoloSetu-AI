@@ -359,7 +359,9 @@ export async function GET() {
         });
 
         return {
-          name: c.name.length > 20 ? c.name.substring(0, 17) + "..." : c.name,
+          id: c.id,
+          name: c.name,
+          status: c.status,
           completed: c._count.callLogs,
           interested: interested,
           appointments: booked,

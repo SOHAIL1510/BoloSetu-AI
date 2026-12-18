@@ -109,6 +109,7 @@ export async function middleware(req: NextRequest) {
 // Matching paths configuration
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico).*)",
+    // Skip Next internals and static files in /public (images, icons) so they load for signed-out visitors.
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|svg|webp|avif|ico|txt|xml)$).*)",
   ],
 };

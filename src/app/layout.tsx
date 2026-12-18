@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import LayoutShell from "@/components/LayoutShell";
 import SessionProviderWrapper from "@/components/SessionProviderWrapper";
+import { FeedbackProvider } from "@/components/ui";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -15,8 +16,21 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "BoloSetu AI - AI Voice Telecalling Agent",
-  description: "Enterprise outbound cold calling automated by conversational Indic AI agents.",
+  title: {
+    default: "BoloSetu — outbound calling in Indian languages",
+    template: "%s · BoloSetu",
+  },
+  description:
+    "Run outbound calling campaigns in Hindi, Marathi, Tamil and more. Qualify leads, book visits and review every call in one place.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f6f5f2" },
+    { media: "(prefers-color-scheme: dark)", color: "#121413" },
+  ],
 };
 
 export default function RootLayout({
@@ -25,13 +39,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
-    >
-      <body className="min-h-full flex flex-col bg-slate-950 text-slate-100">
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
+      <body className="min-h-dvh bg-bg text-ink">
         <SessionProviderWrapper>
-          <LayoutShell>{children}</LayoutShell>
+          <FeedbackProvider>
+            <LayoutShell>{children}</LayoutShell>
+          </FeedbackProvider>
         </SessionProviderWrapper>
       </body>
     </html>

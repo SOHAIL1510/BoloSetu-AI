@@ -1,532 +1,281 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import {
-  Settings as SettingsIcon,
-  Save,
-  Key,
-  Volume2,
-  CheckCircle,
-  Eye,
-  EyeOff,
-  Smartphone,
-  Check,
-  XCircle,
-  RefreshCw
-} from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Save } from "lucide-react";
+import { Alert, Badge, Button, Card, Field, Input, LoadingRows, PageHeader, PasswordInput, Select, cx, useFeedback } from "@/components/ui";
+import { LANGUAGES, VOICES, languageLabel } from "@/lib/display";
+import { sendJson, useLiveData } from "@/lib/use-live-data";
 
-export default function Settings() {
-  // API Keys States
-  const [sarvamApiKey, setSarvamApiKey] = useState("");
-  const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [openaiApiKey, setOpenaiApiKey] = useState("");
-  
-  // Twilio Telephony States
-  const [twilioAccountSid, setTwilioAccountSid] = useState("");
-  const [twilioAuthToken, setTwilioAuthToken] = useState("");
-  const [twilioPhoneNumber, setTwilioPhoneNumber] = useState("");
-  const [publicWebhookUrl, setPublicWebhookUrl] = useState("");
+interface SettingsForm {
+  sarvamApiKey: string;
+  geminiApiKey: string;
+  openaiApiKey: string;
+  geminiModel: string;
+  twilioAccountSid: string;
+  twilioAuthToken: string;
+  twilioPhoneNumber: string;
+  publicWebhookUrl: string;
+  plivoAuthId: string;
+  plivoAuthToken: string;
+  plivoPhoneNumber: string;
+  defaultVoiceId: string;
+  defaultLanguage: string;
+}
 
-  // Plivo Telephony States
-  const [plivoAuthId, setPlivoAuthId] = useState("");
-  const [plivoAuthToken, setPlivoAuthToken] = useState("");
-  const [plivoPhoneNumber, setPlivoPhoneNumber] = useState("");
-  const [geminiModel, setGeminiModel] = useState("gemini-3.1-flash-lite");
+interface SettingsResponse extends SettingsForm {
+  isSarvamConfigured: boolean;
+  isGeminiConfigured: boolean;
+  isTwilioConfigured: boolean;
+  isPlivoConfigured: boolean;
+}
 
-  // Default campaign parameters
-  const [defaultVoiceId, setDefaultVoiceId] = useState("meera");
-  const [defaultLanguage, setDefaultLanguage] = useState("en-IN");
-  
-  // Visual masking eye toggles
-  const [showSarvam, setShowSarvam] = useState(false);
-  const [showGemini, setShowGemini] = useState(false);
-  const [showOpenai, setShowOpenai] = useState(false);
-  const [showTwilioSid, setShowTwilioSid] = useState(false);
-  const [showTwilioToken, setShowTwilioToken] = useState(false);
-  const [showPlivoId, setShowPlivoId] = useState(false);
-  const [showPlivoToken, setShowPlivoToken] = useState(false);
+type Target = "gemini" | "sarvam" | "twilio" | "plivo";
 
-  // Testing indicators
-  const [testingTarget, setTestingTarget] = useState<string | null>(null);
-  const [testStatuses, setTestStatuses] = useState<Record<string, { success: boolean; message: string }>>({});
+const EMPTY: SettingsForm = {
+  sarvamApiKey: "",
+  geminiApiKey: "",
+  openaiApiKey: "",
+  geminiModel: "gemini-3.1-flash-lite",
+  twilioAccountSid: "",
+  twilioAuthToken: "",
+  twilioPhoneNumber: "",
+  publicWebhookUrl: "",
+  plivoAuthId: "",
+  plivoAuthToken: "",
+  plivoPhoneNumber: "",
+  defaultVoiceId: "meera",
+  defaultLanguage: "en-IN",
+};
 
-  const [loading, setLoading] = useState(true);
+function toForm(data: SettingsResponse): SettingsForm {
+  const form = { ...EMPTY };
+  for (const key of Object.keys(EMPTY) as (keyof SettingsForm)[]) {
+    form[key] = data[key] || EMPTY[key];
+  }
+  return form;
+}
+
+const TEST_KEYS: Record<Target, (keyof SettingsForm)[]> = {
+  gemini: ["geminiApiKey", "geminiModel"],
+  sarvam: ["sarvamApiKey"],
+  twilio: ["twilioAccountSid", "twilioAuthToken", "twilioPhoneNumber"],
+  plivo: ["plivoAuthId", "plivoAuthToken", "plivoPhoneNumber"],
+};
+
+export default function SettingsPage() {
+  const { toast } = useFeedback();
+  const { data, loading, error, reload } = useLiveData<SettingsResponse>("/api/settings", { intervalMs: 0 });
+  const [form, setForm] = useState<SettingsForm | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [testing, setTesting] = useState<Target | null>(null);
+  const [results, setResults] = useState<Partial<Record<Target, { ok: boolean; message: string }>>>({});
 
-  // Load existing settings
-  async function loadSettings() {
-    try {
-      const res = await fetch("/api/settings");
-      if (res.ok) {
-        const data = await res.json();
-        setSarvamApiKey(data.sarvamApiKey || "");
-        setGeminiApiKey(data.geminiApiKey || "");
-        setOpenaiApiKey(data.openaiApiKey || "");
-        setTwilioAccountSid(data.twilioAccountSid || "");
-        setTwilioAuthToken(data.twilioAuthToken || "");
-        setTwilioPhoneNumber(data.twilioPhoneNumber || "");
-        setPublicWebhookUrl(data.publicWebhookUrl || "");
-        setPlivoAuthId(data.plivoAuthId || "");
-        setPlivoAuthToken(data.plivoAuthToken || "");
-        setPlivoPhoneNumber(data.plivoPhoneNumber || "");
-        setGeminiModel(data.geminiModel || "gemini-3.1-flash-lite");
-        setDefaultVoiceId(data.defaultVoiceId || "meera");
-        setDefaultLanguage(data.defaultLanguage || "en-IN");
-      }
-    } catch (err) {
-      console.error("Error loading system settings:", err);
-    } finally {
-      setLoading(false);
-    }
-  }
+  // Fill the form once the saved settings arrive.
+  const saved = data ? toForm(data) : null;
+  const values = form ?? saved;
+  const dirty = Boolean(form && saved && JSON.stringify(form) !== JSON.stringify(saved));
 
+  // Warn before closing the tab with unsaved changes.
   useEffect(() => {
-    loadSettings();
-  }, []);
+    if (!dirty) return;
+    const handler = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
 
-  // Run Connection Tests
-  async function testConnection(target: "gemini" | "sarvam" | "twilio" | "plivo") {
+  function set<K extends keyof SettingsForm>(key: K, value: SettingsForm[K]) {
+    setForm((f) => ({ ...(f ?? saved ?? EMPTY), [key]: value }));
+  }
+
+  async function test(target: Target) {
+    if (!values) return;
+    setTesting(target);
     try {
-      setTestingTarget(target);
-      const payload: Record<string, any> = {};
-
-      if (target === "gemini") {
-        payload.geminiApiKey = geminiApiKey;
-        payload.geminiModel = geminiModel;
-      } else if (target === "sarvam") {
-        payload.sarvamApiKey = sarvamApiKey;
-      } else if (target === "twilio") {
-        payload.twilioAccountSid = twilioAccountSid;
-        payload.twilioAuthToken = twilioAuthToken;
-        payload.twilioPhoneNumber = twilioPhoneNumber;
-      } else if (target === "plivo") {
-        payload.plivoAuthId = plivoAuthId;
-        payload.plivoAuthToken = plivoAuthToken;
-        payload.plivoPhoneNumber = plivoPhoneNumber;
-      }
-
-      const res = await fetch("/api/settings/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target, keys: payload }),
-      });
-
-      const data = await res.json();
-      setTestStatuses((prev) => ({
-        ...prev,
-        [target]: { success: data.success, message: data.message || "Failed connection test." },
-      }));
-    } catch (error: any) {
-      setTestStatuses((prev) => ({
-        ...prev,
-        [target]: { success: false, message: `Test execution crashed: ${error.message}` },
-      }));
+      const keys = Object.fromEntries(TEST_KEYS[target].map((k) => [k, values[k]]));
+      const res = await sendJson<{ success: boolean; message?: string }>("/api/settings/test", "POST", { target, keys });
+      setResults((r) => ({ ...r, [target]: { ok: res.success, message: res.message || (res.success ? "Connected." : "Connection failed.") } }));
+    } catch (err) {
+      setResults((r) => ({ ...r, [target]: { ok: false, message: err instanceof Error ? err.message : "Test failed." } }));
     } finally {
-      setTestingTarget(null);
+      setTesting(null);
     }
   }
 
-  // Save settings
-  async function handleSave(e: React.FormEvent) {
+  async function save(e: React.FormEvent) {
     e.preventDefault();
+    if (!values) return;
+    if (values.publicWebhookUrl && !/^https:\/\//.test(values.publicWebhookUrl)) {
+      toast("The public URL must start with https://", "bad");
+      return;
+    }
+    setSaving(true);
     try {
-      setSaving(true);
-      setSaveSuccess(false);
-
-      const res = await fetch("/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sarvamApiKey,
-          geminiApiKey,
-          openaiApiKey,
-          twilioAccountSid,
-          twilioAuthToken,
-          twilioPhoneNumber,
-          publicWebhookUrl,
-          plivoAuthId,
-          plivoAuthToken,
-          plivoPhoneNumber,
-          geminiModel,
-          defaultVoiceId,
-          defaultLanguage,
-        }),
-      });
-
-      if (res.ok) {
-        setSaveSuccess(true);
-        setTimeout(() => setSaveSuccess(false), 3000);
-      } else {
-        alert("Failed to update system settings.");
-      }
+      await sendJson("/api/settings", "POST", values);
+      toast("Settings saved.");
+      setForm(null);
+      reload();
     } catch (err) {
-      console.error("Error saving settings:", err);
+      toast(err instanceof Error ? err.message : "Could not save settings.", "bad");
     } finally {
       setSaving(false);
     }
   }
 
-  const voicePresets = [
-    { id: "suvarna", name: "Suvarna (Marathi - Female)", lang: "mr-IN" },
-    { id: "meera", name: "Meera (Hindi - Female)", lang: "hi-IN" },
-    { id: "arvind", name: "Arvind (Hindi/English - Male)", lang: "hi-IN" },
-    { id: "gitika", name: "Gitika (Bengali - Female)", lang: "bn-IN" },
-  ];
+  if (loading || (!values && !error)) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <PageHeader title="Settings" />
+        <LoadingRows rows={6} />
+      </div>
+    );
+  }
 
-  const languages = [
-    { code: "mr-IN", name: "Marathi (मराठी)" },
-    { code: "hi-IN", name: "Hindi (हिंदी)" },
-    { code: "en-IN", name: "Indian English" },
-  ];
+  if (!values) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <PageHeader title="Settings" />
+        <Alert tone="bad" title="Couldn't load settings" action={<Button size="sm" onClick={reload}>Try again</Button>}>
+          {error}
+        </Alert>
+      </div>
+    );
+  }
+
+  const status = (configured: boolean | undefined, target?: Target) => {
+    const result = target ? results[target] : undefined;
+    if (result) return <Badge tone={result.ok ? "good" : "bad"}>{result.ok ? "Connected" : "Failed"}</Badge>;
+    return <Badge tone={configured ? "good" : "neutral"}>{configured ? "Set up" : "Not set up"}</Badge>;
+  };
+
+  const testButton = (target: Target, label: string) => (
+    <Button size="sm" onClick={() => test(target)} loading={testing === target} disabled={testing !== null && testing !== target}>
+      {label}
+    </Button>
+  );
+
+  const resultLine = (target: Target) => {
+    const r = results[target];
+    if (!r) return null;
+    return (
+      <Alert tone={r.ok ? "good" : "bad"} className="mb-4">
+        {r.message}
+      </Alert>
+    );
+  };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-          <SettingsIcon className="text-indigo-400" size={22} />
-          System Settings & API Keys
-        </h1>
-        <p className="text-xs text-slate-400 mt-1 font-semibold">
-          Configure API credentials, choose models, and run live connection checks for Nashik Telecalling.
-        </p>
+    <form onSubmit={save} className="mx-auto max-w-3xl pb-24">
+      <PageHeader title="Settings" description="Keys, phone numbers and defaults for your workspace. Saved keys are never shown in full." />
+
+      <div className="space-y-4">
+        <Card
+          title={<span className="flex items-center gap-2">Language & voice {status(data?.isSarvamConfigured, "sarvam")}</span>}
+          description="Sarvam turns speech into text and text into natural Indian voices."
+          action={testButton("sarvam", "Test")}
+        >
+          {resultLine("sarvam")}
+          <Field label="Sarvam API key" htmlFor="sarvam">
+            <PasswordInput id="sarvam" mono autoComplete="off" value={values.sarvamApiKey} onChange={(e) => set("sarvamApiKey", e.target.value)} placeholder="Paste your Sarvam key" />
+          </Field>
+        </Card>
+
+        <Card
+          title={<span className="flex items-center gap-2">Conversation model {status(data?.isGeminiConfigured, "gemini")}</span>}
+          description="Gemini decides what to say next and writes the call summary."
+          action={testButton("gemini", "Test")}
+        >
+          {resultLine("gemini")}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Gemini API key" htmlFor="gemini">
+              <PasswordInput id="gemini" mono autoComplete="off" value={values.geminiApiKey} onChange={(e) => set("geminiApiKey", e.target.value)} placeholder="Paste your Gemini key" />
+            </Field>
+            <Field label="Model" htmlFor="model">
+              <Input id="model" className="font-mono text-[13px]" value={values.geminiModel} onChange={(e) => set("geminiModel", e.target.value)} />
+            </Field>
+          </div>
+        </Card>
+
+        <Card
+          title={<span className="flex items-center gap-2">Twilio {status(data?.isTwilioConfigured, "twilio")}</span>}
+          description="Use Twilio to place real phone calls."
+          action={testButton("twilio", "Test")}
+        >
+          {resultLine("twilio")}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Account SID" htmlFor="tw-sid">
+              <PasswordInput id="tw-sid" mono autoComplete="off" value={values.twilioAccountSid} onChange={(e) => set("twilioAccountSid", e.target.value)} placeholder="AC…" />
+            </Field>
+            <Field label="Auth token" htmlFor="tw-token">
+              <PasswordInput id="tw-token" mono autoComplete="off" value={values.twilioAuthToken} onChange={(e) => set("twilioAuthToken", e.target.value)} />
+            </Field>
+            <Field label="Phone number" htmlFor="tw-phone">
+              <Input id="tw-phone" type="tel" className="tabular" value={values.twilioPhoneNumber} onChange={(e) => set("twilioPhoneNumber", e.target.value)} placeholder="+1…" />
+            </Field>
+            <Field label="Public URL of this app" htmlFor="tw-url" hint="Twilio sends call events here, e.g. https://calls.yourdomain.com">
+              <Input id="tw-url" type="url" inputMode="url" value={values.publicWebhookUrl} onChange={(e) => set("publicWebhookUrl", e.target.value)} placeholder="https://" />
+            </Field>
+          </div>
+        </Card>
+
+        <Card
+          title={<span className="flex items-center gap-2">Plivo {status(data?.isPlivoConfigured, "plivo")}</span>}
+          description="Or use Plivo for calls to Indian numbers."
+          action={testButton("plivo", "Test")}
+        >
+          {resultLine("plivo")}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Auth ID" htmlFor="pl-id">
+              <PasswordInput id="pl-id" mono autoComplete="off" value={values.plivoAuthId} onChange={(e) => set("plivoAuthId", e.target.value)} />
+            </Field>
+            <Field label="Auth token" htmlFor="pl-token">
+              <PasswordInput id="pl-token" mono autoComplete="off" value={values.plivoAuthToken} onChange={(e) => set("plivoAuthToken", e.target.value)} />
+            </Field>
+            <Field label="Phone number" htmlFor="pl-phone">
+              <Input id="pl-phone" type="tel" className="tabular" value={values.plivoPhoneNumber} onChange={(e) => set("plivoPhoneNumber", e.target.value)} placeholder="+91…" />
+            </Field>
+          </div>
+        </Card>
+
+        <Card title="Defaults for new campaigns">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Language" htmlFor="def-lang">
+              <Select id="def-lang" value={values.defaultLanguage} onChange={(e) => set("defaultLanguage", e.target.value)}>
+                {LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {languageLabel(l.code)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Voice" htmlFor="def-voice">
+              <Select id="def-voice" value={values.defaultVoiceId} onChange={(e) => set("defaultVoiceId", e.target.value)}>
+                {VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} — {v.detail}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+        </Card>
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-20">
-          <div className="h-8 w-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+      {/* Save bar: sticks to the bottom so it's always reachable. */}
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 backdrop-blur lg:left-60">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <p className={cx("text-[13px]", dirty ? "text-warn" : "text-ink-3")}>{dirty ? "You have unsaved changes" : "All changes saved"}</p>
+          <div className="flex gap-2">
+            {dirty && (
+              <Button variant="ghost" onClick={() => setForm(null)}>
+                Discard
+              </Button>
+            )}
+            <Button type="submit" variant="primary" icon={<Save size={16} />} loading={saving} disabled={!dirty}>
+              Save
+            </Button>
+          </div>
         </div>
-      ) : (
-        <form onSubmit={handleSave} className="space-y-6">
-          {/* Card 1: AI API Keys */}
-          <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-4 shadow-xl">
-            <div className="flex justify-between items-center border-b border-slate-850 pb-3">
-              <h3 className="font-semibold text-sm text-slate-300 flex items-center gap-2">
-                <Key size={16} className="text-indigo-400" />
-                Gemini & Sarvam Credentials
-              </h3>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={testingTarget !== null}
-                  onClick={() => testConnection("gemini")}
-                  className="px-2.5 py-1 text-[10px] bg-slate-850 border border-slate-800 rounded-lg text-slate-300 hover:text-indigo-400 flex items-center gap-1.5"
-                >
-                  {testingTarget === "gemini" && <RefreshCw size={10} className="animate-spin" />}
-                  Test Gemini
-                </button>
-                <button
-                  type="button"
-                  disabled={testingTarget !== null}
-                  onClick={() => testConnection("sarvam")}
-                  className="px-2.5 py-1 text-[10px] bg-slate-850 border border-slate-800 rounded-lg text-slate-300 hover:text-indigo-400 flex items-center gap-1.5"
-                >
-                  {testingTarget === "sarvam" && <RefreshCw size={10} className="animate-spin" />}
-                  Test Sarvam
-                </button>
-              </div>
-            </div>
-
-            {/* Test Status Indicator */}
-            {testStatuses.gemini && (
-              <div className={`p-2.5 rounded-lg text-[10px] flex items-start gap-1.5 font-medium ${testStatuses.gemini.success ? "bg-emerald-950/20 text-emerald-400 border border-emerald-900/20" : "bg-rose-950/20 text-rose-400 border border-rose-900/20"}`}>
-                {testStatuses.gemini.success ? <Check size={12} className="mt-0.5" /> : <XCircle size={12} className="mt-0.5" />}
-                <span>Gemini Diagnosis: {testStatuses.gemini.message}</span>
-              </div>
-            )}
-            {testStatuses.sarvam && (
-              <div className={`p-2.5 rounded-lg text-[10px] flex items-start gap-1.5 font-medium ${testStatuses.sarvam.success ? "bg-emerald-950/20 text-emerald-400 border border-emerald-900/20" : "bg-rose-950/20 text-rose-400 border border-rose-900/20"}`}>
-                {testStatuses.sarvam.success ? <Check size={12} className="mt-0.5" /> : <XCircle size={12} className="mt-0.5" />}
-                <span>Sarvam Diagnosis: {testStatuses.sarvam.message}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Gemini Key */}
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Gemini API Key</label>
-                <div className="relative">
-                  <input
-                    type={showGemini ? "text" : "password"}
-                    value={geminiApiKey}
-                    onChange={(e) => setGeminiApiKey(e.target.value)}
-                    placeholder="Enter Google Gemini API Key"
-                    className="w-full pl-4 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowGemini(!showGemini)}
-                    className="absolute right-3 top-3.5 text-slate-500 hover:text-slate-300 transition-colors"
-                  >
-                    {showGemini ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Gemini Model */}
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Active Gemini Model</label>
-                <input
-                  type="text"
-                  value={geminiModel}
-                  onChange={(e) => setGeminiModel(e.target.value)}
-                  placeholder="e.g. gemini-3.1-flash-lite"
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                />
-              </div>
-            </div>
-
-            {/* Sarvam Key */}
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Sarvam AI API Key</label>
-              <div className="relative">
-                <input
-                  type={showSarvam ? "text" : "password"}
-                  value={sarvamApiKey}
-                  onChange={(e) => setSarvamApiKey(e.target.value)}
-                  placeholder="Enter Sarvam Subscription API Key"
-                  className="w-full pl-4 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSarvam(!showSarvam)}
-                  className="absolute right-3 top-3.5 text-slate-500 hover:text-slate-300 transition-colors"
-                >
-                  {showSarvam ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 2: Twilio Configuration */}
-          <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-4 shadow-xl">
-            <div className="flex justify-between items-center border-b border-slate-850 pb-3">
-              <h3 className="font-semibold text-sm text-slate-300 flex items-center gap-2">
-                <Smartphone size={16} className="text-indigo-400" />
-                Twilio Provider Settings
-              </h3>
-              <button
-                type="button"
-                disabled={testingTarget !== null}
-                onClick={() => testConnection("twilio")}
-                className="px-2.5 py-1 text-[10px] bg-slate-850 border border-slate-800 rounded-lg text-slate-300 hover:text-indigo-400 flex items-center gap-1.5"
-              >
-                {testingTarget === "twilio" && <RefreshCw size={10} className="animate-spin" />}
-                Test Twilio
-              </button>
-            </div>
-
-            {testStatuses.twilio && (
-              <div className={`p-2.5 rounded-lg text-[10px] flex items-start gap-1.5 font-medium ${testStatuses.twilio.success ? "bg-emerald-950/20 text-emerald-400 border border-emerald-900/20" : "bg-rose-950/20 text-rose-400 border border-rose-900/20"}`}>
-                {testStatuses.twilio.success ? <Check size={12} className="mt-0.5" /> : <XCircle size={12} className="mt-0.5" />}
-                <span>Twilio Diagnosis: {testStatuses.twilio.message}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Twilio Account SID</label>
-                <div className="relative">
-                  <input
-                    type={showTwilioSid ? "text" : "password"}
-                    value={twilioAccountSid}
-                    onChange={(e) => setTwilioAccountSid(e.target.value)}
-                    placeholder="ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
-                    className="w-full pl-4 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowTwilioSid(!showTwilioSid)}
-                    className="absolute right-3 top-3.5 text-slate-500 hover:text-slate-300 transition-colors"
-                  >
-                    {showTwilioSid ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Twilio Auth Token</label>
-                <div className="relative">
-                  <input
-                    type={showTwilioToken ? "text" : "password"}
-                    value={twilioAuthToken}
-                    onChange={(e) => setTwilioAuthToken(e.target.value)}
-                    placeholder="Twilio Auth Token"
-                    className="w-full pl-4 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowTwilioToken(!showTwilioToken)}
-                    className="absolute right-3 top-3.5 text-slate-500 hover:text-slate-300 transition-colors"
-                  >
-                    {showTwilioToken ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Twilio Phone Number</label>
-                <input
-                  type="text"
-                  value={twilioPhoneNumber}
-                  onChange={(e) => setTwilioPhoneNumber(e.target.value)}
-                  placeholder="e.g. +15005550006"
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Public Webhook URL (ngrok)</label>
-                <input
-                  type="text"
-                  value={publicWebhookUrl}
-                  onChange={(e) => setPublicWebhookUrl(e.target.value)}
-                  placeholder="e.g. https://xxxx-xxxx.ngrok-free.app"
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Card 3: Plivo Configuration */}
-          <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-4 shadow-xl">
-            <div className="flex justify-between items-center border-b border-slate-850 pb-3">
-              <h3 className="font-semibold text-sm text-slate-300 flex items-center gap-2">
-                <Smartphone size={16} className="text-indigo-400" />
-                Plivo Provider Settings (Nashik MVP)
-              </h3>
-              <button
-                type="button"
-                disabled={testingTarget !== null}
-                onClick={() => testConnection("plivo")}
-                className="px-2.5 py-1 text-[10px] bg-slate-850 border border-slate-800 rounded-lg text-slate-300 hover:text-indigo-400 flex items-center gap-1.5"
-              >
-                {testingTarget === "plivo" && <RefreshCw size={10} className="animate-spin" />}
-                Test Plivo
-              </button>
-            </div>
-
-            {testStatuses.plivo && (
-              <div className={`p-2.5 rounded-lg text-[10px] flex items-start gap-1.5 font-medium ${testStatuses.plivo.success ? "bg-emerald-950/20 text-emerald-400 border border-emerald-900/20" : "bg-rose-950/20 text-rose-400 border border-rose-900/20"}`}>
-                {testStatuses.plivo.success ? <Check size={12} className="mt-0.5" /> : <XCircle size={12} className="mt-0.5" />}
-                <span>Plivo Diagnosis: {testStatuses.plivo.message}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Plivo Auth ID</label>
-                <div className="relative">
-                  <input
-                    type={showPlivoId ? "text" : "password"}
-                    value={plivoAuthId}
-                    onChange={(e) => setPlivoAuthId(e.target.value)}
-                    placeholder="Enter Plivo Auth ID"
-                    className="w-full pl-4 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPlivoId(!showPlivoId)}
-                    className="absolute right-3 top-3.5 text-slate-500 hover:text-slate-300 transition-colors"
-                  >
-                    {showPlivoId ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Plivo Auth Token</label>
-                <div className="relative">
-                  <input
-                    type={showPlivoToken ? "text" : "password"}
-                    value={plivoAuthToken}
-                    onChange={(e) => setPlivoAuthToken(e.target.value)}
-                    placeholder="Enter Plivo Auth Token"
-                    className="w-full pl-4 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPlivoToken(!showPlivoToken)}
-                    className="absolute right-3 top-3.5 text-slate-500 hover:text-slate-300 transition-colors"
-                  >
-                    {showPlivoToken ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">Plivo Phone Number</label>
-              <input
-                type="text"
-                value={plivoPhoneNumber}
-                onChange={(e) => setPlivoPhoneNumber(e.target.value)}
-                placeholder="e.g. +91XXXXXXXXXX"
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs font-mono"
-              />
-            </div>
-          </div>
-
-          {/* Card 4: Default config */}
-          <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-4 shadow-xl">
-            <h3 className="font-semibold text-sm text-slate-300 flex items-center gap-2 border-b border-slate-850 pb-3">
-              <Volume2 size={16} className="text-indigo-400" />
-              Campaign Default Specifications
-            </h3>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Language</label>
-                <select
-                  value={defaultLanguage}
-                  onChange={(e) => setDefaultLanguage(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-850 text-slate-100 focus:outline-none focus:border-indigo-500 text-xs"
-                >
-                  {languages.map((l) => (
-                    <option key={l.code} value={l.code}>{l.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Voice Preset</label>
-                <select
-                  value={defaultVoiceId}
-                  onChange={(e) => setDefaultVoiceId(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-850 text-slate-100 focus:outline-none focus:border-indigo-500 text-xs"
-                >
-                  {voicePresets.map((v) => (
-                    <option key={v.id} value={v.id}>{v.name}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Action Row */}
-          <div className="flex items-center justify-between">
-            {saveSuccess ? (
-              <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5 animate-bounce">
-                <CheckCircle size={16} />
-                System settings updated successfully!
-              </span>
-            ) : (
-              <span></span>
-            )}
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-semibold text-sm shadow-lg disabled:opacity-50 transition-all cursor-pointer"
-            >
-              <Save size={16} />
-              {saving ? "Saving Configurations..." : "Save Configurations"}
-            </button>
-          </div>
-        </form>
-      )}
-    </div>
+      </div>
+    </form>
   );
 }
