@@ -1,22 +1,30 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { Suspense, useMemo, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ChevronRight, ExternalLink, History, Phone, Search } from "lucide-react";
 import {
-  History,
-  Search,
-  Volume2,
-  Calendar,
-  Clock,
-  Heart,
-  FileText,
-  User,
-  ChevronRight,
-  Filter,
-  Play,
-  Pause,
-  Info
-} from "lucide-react";
-import { formatKolkataTime } from "@/lib/date";
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Drawer,
+  EmptyState,
+  Input,
+  LoadingRows,
+  PageHeader,
+  Select,
+  cx,
+} from "@/components/ui";
+import {
+  LEAD_STATUSES,
+  formatDateTime,
+  formatDuration,
+  humanize,
+  leadTone,
+  sentimentTone,
+} from "@/lib/display";
+import { useLiveData } from "@/lib/use-live-data";
 
 interface CallLog {
   id: string;
@@ -26,6 +34,7 @@ interface CallLog {
   leadStatus: string;
   sentimentScore: number;
   recordingUrl: string | null;
+  analysisStatus?: string;
   createdAt: string;
   telephonyProvider: string | null;
   customer: {
@@ -35,395 +44,314 @@ interface CallLog {
     company: string | null;
     city: string | null;
     product: string | null;
-    notes: string | null;
   };
-  campaign: {
-    name: string;
-  };
+  campaign: { name: string };
 }
 
-export default function CallLogs() {
-  const [logs, setLogs] = useState<CallLog[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedLog, setSelectedLog] = useState<CallLog | null>(null);
+type Turn = { role: string; text: string };
 
-  // Search & Filter
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+function parseTranscript(json: string): Turn[] {
+  try {
+    const parsed = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed.filter((t) => t && typeof t.text === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
-  // Simulated Player State
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [playProgress, setPlayProgress] = useState(0);
-  const [playSpeed, setPlaySpeed] = useState(1);
-  const playerIntervalRef = useRef<NodeJS.Timeout | null>(null);
+const isCaller = (role: string) => ["ai", "assistant", "agent", "model", "bot"].includes(role.toLowerCase());
 
-  // Load call logs
-  async function loadLogs() {
-    try {
-      const res = await fetch("/api/calls");
-      if (res.ok) {
-        const data = await res.json();
-        // Defensive client-side deduplication filter
-        const uniqueLogs = data.filter((item: CallLog, index: number, self: CallLog[]) =>
-          self.findIndex((t) => t.id === item.id) === index
-        );
-        setLogs(uniqueLogs);
-      }
-    } catch (err) {
-      console.error("Error loading call logs:", err);
-    } finally {
-      setLoading(false);
-    }
+function providerLabel(p: string | null) {
+  if (!p) return "—";
+  return p === "simulator" ? "Simulator" : p.charAt(0).toUpperCase() + p.slice(1);
+}
+
+const sentimentText: Record<string, string> = { good: "text-good", neutral: "text-ink-2", bad: "text-bad" };
+
+export default function LogsPage() {
+  return (
+    <Suspense fallback={<LoadingRows rows={6} />}>
+      <Logs />
+    </Suspense>
+  );
+}
+
+function Logs() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const openId = params.get("call");
+
+  const logs = useLiveData<CallLog[]>("/api/calls", { intervalMs: 30_000 });
+  // Deep link to a call that isn't in the list (e.g. from a notification).
+  const listed = logs.data?.find((l) => l.id === openId);
+  const single = useLiveData<CallLog | null>(openId && logs.data && !listed ? `/api/calls?callLogId=${openId}` : null, {
+    intervalMs: 0,
+  });
+  const selected = listed ?? (single.data && single.data.id === openId ? single.data : null);
+
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+
+  function openCall(id: string | null) {
+    const next = new URLSearchParams(params.toString());
+    if (id) next.set("call", id);
+    else next.delete("call");
+    router.replace(next.size ? `${pathname}?${next}` : pathname, { scroll: false });
   }
 
-  useEffect(() => {
-    loadLogs();
-  }, []);
+  const list = useMemo(() => logs.data ?? [], [logs.data]);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return list.filter((l) => {
+      if (status && l.leadStatus !== status) return false;
+      if (!q) return true;
+      return (
+        l.customer.name.toLowerCase().includes(q) ||
+        l.customer.phone.includes(q) ||
+        l.campaign.name.toLowerCase().includes(q)
+      );
+    });
+  }, [list, query, status]);
 
-  // Handle Play/Pause in simulated audio player
-  const handlePlayToggle = () => {
-    if (isPlaying) {
-      if (playerIntervalRef.current) {
-        clearInterval(playerIntervalRef.current);
-        playerIntervalRef.current = null;
-      }
-      setIsPlaying(false);
-    } else {
-      setIsPlaying(true);
-      playerIntervalRef.current = setInterval(() => {
-        setPlayProgress((prev) => {
-          if (prev >= 100) {
-            clearInterval(playerIntervalRef.current!);
-            playerIntervalRef.current = null;
-            setIsPlaying(false);
-            return 0;
-          }
-          return prev + 2 * playSpeed;
-        });
-      }, 100);
-    }
-  };
+  return (
+    <div>
+      <PageHeader title="Call logs" description="Every call with its outcome, summary and transcript." />
 
-  useEffect(() => {
-    return () => {
-      if (playerIntervalRef.current) clearInterval(playerIntervalRef.current);
-    };
-  }, []);
+      <Card flush>
+        <div className="flex flex-col gap-2 border-b border-line p-3 sm:flex-row sm:items-center sm:px-5">
+          <div className="flex-1 sm:max-w-sm">
+            <Input
+              leading={<Search size={15} />}
+              type="search"
+              placeholder="Search name, phone or campaign…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search calls"
+            />
+          </div>
+          <Select aria-label="Outcome" value={status} onChange={(e) => setStatus(e.target.value)} className="sm:w-52">
+            <option value="">Any outcome</option>
+            {LEAD_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {humanize(s)}
+              </option>
+            ))}
+          </Select>
+          <span className="text-[13px] text-ink-3 sm:ml-auto">
+            <span className="tabular">{filtered.length}</span> call{filtered.length === 1 ? "" : "s"}
+          </span>
+        </div>
 
-  const openLogDetails = (log: CallLog) => {
-    setSelectedLog(log);
-    setIsPlaying(false);
-    setPlayProgress(0);
-    if (playerIntervalRef.current) {
-      clearInterval(playerIntervalRef.current);
-      playerIntervalRef.current = null;
-    }
-  };
+        {logs.loading ? (
+          <div className="p-4 sm:p-5">
+            <LoadingRows rows={6} />
+          </div>
+        ) : logs.error && !logs.data ? (
+          <div className="p-4 sm:p-5">
+            <Alert tone="bad" title="Couldn't load calls" action={<Button size="sm" onClick={logs.reload}>Try again</Button>}>
+              {logs.error}
+            </Alert>
+          </div>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={History}
+            title={list.length === 0 ? "No calls yet" : "No calls match"}
+            description={
+              list.length === 0 ? "Calls appear here as soon as a campaign or the simulator places one." : "Try a different search or outcome."
+            }
+          />
+        ) : (
+          <>
+            {/* Phones */}
+            <ul className="divide-y divide-line md:hidden">
+              {filtered.map((log) => (
+                <li key={log.id}>
+                  <button
+                    type="button"
+                    onClick={() => openCall(log.id)}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-surface-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-sm font-medium text-ink">{log.customer.name}</p>
+                        <span className="tabular shrink-0 text-xs text-ink-3">{formatDuration(log.duration)}</span>
+                      </div>
+                      <p className="truncate text-xs text-ink-3">
+                        {log.campaign.name} · {formatDateTime(log.createdAt)}
+                      </p>
+                      <div className="mt-1.5">
+                        <Badge tone={leadTone(log.leadStatus)}>{humanize(log.leadStatus)}</Badge>
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="shrink-0 text-ink-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
 
-  const filteredLogs = logs.filter((log) => {
-    const matchesSearch =
-      log.customer.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.customer.phone.includes(searchQuery) ||
-      log.campaign.name.toLowerCase().includes(searchQuery.toLowerCase());
+            {/* Tablets and up */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs text-ink-3">
+                    <th className="px-5 py-2.5 font-medium">Lead</th>
+                    <th className="px-3 py-2.5 font-medium">When</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Length</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Mood</th>
+                    <th className="px-3 py-2.5 font-medium">Outcome</th>
+                    <th className="w-10 px-3 py-2.5" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {filtered.map((log) => (
+                    <tr
+                      key={log.id}
+                      onClick={() => openCall(log.id)}
+                      className={cx("cursor-pointer hover:bg-surface-2/60", log.id === openId && "bg-accent-soft/50")}
+                    >
+                      <td className="max-w-[260px] px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCall(log.id);
+                          }}
+                          className="block max-w-full truncate text-left font-medium text-ink hover:text-accent-ink"
+                        >
+                          {log.customer.name}
+                        </button>
+                        <p className="truncate text-xs text-ink-3">
+                          {log.campaign.name} · {providerLabel(log.telephonyProvider)}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-ink-2">{formatDateTime(log.createdAt)}</td>
+                      <td className="tabular px-3 py-3 text-right text-ink-2">{formatDuration(log.duration)}</td>
+                      <td className={cx("tabular px-3 py-3 text-right", sentimentText[sentimentTone(log.sentimentScore)])}>
+                        {Math.round(log.sentimentScore)}
+                      </td>
+                      <td className="px-3 py-3">
+                        <Badge tone={leadTone(log.leadStatus)}>{humanize(log.leadStatus)}</Badge>
+                      </td>
+                      <td className="px-3 py-3 text-ink-3">
+                        <ChevronRight size={16} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </Card>
 
-    const matchesStatus = statusFilter ? log.leadStatus === statusFilter : true;
+      <Drawer
+        open={Boolean(openId)}
+        onClose={() => openCall(null)}
+        title={selected?.customer.name ?? "Call"}
+        subtitle={selected ? `${selected.campaign.name} · ${formatDateTime(selected.createdAt)}` : undefined}
+      >
+        {selected ? (
+          <CallDetail key={selected.id} log={selected} />
+        ) : (logs.data && single.data === null && !single.loading) || single.error ? (
+          <EmptyState compact title="Call not found" description="It may have been deleted." />
+        ) : (
+          <LoadingRows rows={4} />
+        )}
+      </Drawer>
+    </div>
+  );
+}
 
-    return matchesSearch && matchesStatus;
-  });
-
-  const parsedTranscript = (jsonStr: string): { role: string; text: string; timestamp?: string }[] => {
-    try {
-      return JSON.parse(jsonStr);
-    } catch (e) {
-      return [];
-    }
-  };
-
-  const leadStatuses = [
-    { code: "APPOINTMENT_BOOKED", name: "Appointment Booked" },
-    { code: "VERY_INTERESTED", name: "Very Interested" },
-    { code: "INTERESTED", name: "Interested" },
-    { code: "CALLBACK_REQUESTED", name: "Callback Requested" },
-    { code: "NOT_INTERESTED", name: "Not Interested" },
-    { code: "BUSY", name: "Busy" },
-    { code: "NO_ANSWER", name: "No Answer" },
-    { code: "WRONG_NUMBER", name: "Wrong Number" },
-  ];
+function CallDetail({ log }: { log: CallLog }) {
+  const transcript = parseTranscript(log.transcriptJSON);
+  const playable = log.recordingUrl && /^(https?:\/\/|\/)/.test(log.recordingUrl);
+  const [audioFailed, setAudioFailed] = useState(false);
+  const tone = sentimentTone(log.sentimentScore);
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-          <History className="text-indigo-400" size={22} />
-          Call Logs & Recordings
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Review conversation histories, listen to simulated audio playbacks, and monitor qualifications.
-        </p>
+      <dl className="grid grid-cols-3 gap-2">
+        <div className="rounded-lg bg-surface-2 px-3 py-2.5">
+          <dt className="text-xs text-ink-3">Length</dt>
+          <dd className="tabular mt-0.5 text-sm font-medium text-ink">{formatDuration(log.duration)}</dd>
+        </div>
+        <div className="rounded-lg bg-surface-2 px-3 py-2.5">
+          <dt className="text-xs text-ink-3">Mood</dt>
+          <dd className={cx("tabular mt-0.5 text-sm font-medium", sentimentText[tone])}>{Math.round(log.sentimentScore)}/100</dd>
+        </div>
+        <div className="rounded-lg bg-surface-2 px-3 py-2.5">
+          <dt className="text-xs text-ink-3">Via</dt>
+          <dd className="mt-0.5 truncate text-sm font-medium text-ink">{providerLabel(log.telephonyProvider)}</dd>
+        </div>
+      </dl>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={leadTone(log.leadStatus)}>{humanize(log.leadStatus)}</Badge>
+        {log.analysisStatus && log.analysisStatus !== "COMPLETED" && (
+          <Badge tone={log.analysisStatus === "FAILED" ? "bad" : "info"}>
+            {log.analysisStatus === "FAILED" ? "Analysis failed" : "Analysing…"}
+          </Badge>
+        )}
+        <a
+          href={`tel:${log.customer.phone}`}
+          className="tabular ml-auto inline-flex items-center gap-1.5 text-[13px] text-ink-2 hover:text-accent-ink"
+        >
+          <Phone size={14} /> {log.customer.phone}
+        </a>
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col md:flex-row gap-4 p-4 bg-slate-900 border border-slate-800 rounded-2xl">
-        <div className="relative flex-1">
-          <input
-            type="text"
-            placeholder="Search logs by customer name, phone, campaign..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-850 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-xs"
-          />
-          <Search className="absolute left-3.5 top-3.5 text-slate-600" size={13} />
-        </div>
+      <section>
+        <h3 className="mb-1.5 text-[13px] font-medium text-ink">Summary</h3>
+        <p className="text-sm leading-relaxed text-ink-2">{log.summary?.trim() || "No summary for this call."}</p>
+      </section>
 
-        <div className="flex items-center gap-3">
-          <Filter size={15} className="text-slate-500" />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-850 text-slate-100 focus:outline-none focus:border-indigo-500 text-xs sm:w-48"
-          >
-            <option value="">All Lead Statuses</option>
-            {leadStatuses.map((st) => (
-              <option key={st.code} value={st.code}>{st.name}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Call Logs Table */}
-      {loading ? (
-        <div className="flex justify-center py-20">
-          <div className="h-8 w-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-        </div>
-      ) : filteredLogs.length === 0 ? (
-        <div className="p-12 text-center rounded-2xl bg-slate-900 border border-slate-800 text-slate-500 text-xs">
-          No matching call records found.
-        </div>
-      ) : (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="text-left text-xs font-bold text-slate-400 uppercase tracking-wider bg-slate-950/20">
-                  <th className="py-3.5 px-6">Customer</th>
-                  <th className="py-3.5 px-6">Provider</th>
-                  <th className="py-3.5 px-6">Date</th>
-                  <th className="py-3.5 px-6">Duration</th>
-                  <th className="py-3.5 px-6">Sentiment</th>
-                  <th className="py-3.5 px-6 text-center">Status</th>
-                  <th className="py-3.5 px-6"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-850/60">
-                {filteredLogs.map((log) => (
-                  <tr
-                    key={log.id}
-                    onClick={() => openLogDetails(log)}
-                    className="hover:bg-slate-950/40 cursor-pointer transition-colors group"
-                  >
-                    <td className="py-4 px-6">
-                      <p className="font-bold text-slate-200 group-hover:text-indigo-400 transition-colors">
-                        {log.customer.name}
-                      </p>
-                      <p className="text-[10px] text-slate-500 mt-0.5">{log.customer.phone} • {log.campaign.name}</p>
-                    </td>
-                    <td className="py-4 px-6 text-slate-400 text-xs font-mono capitalize">
-                      {log.telephonyProvider || "twilio"}
-                    </td>
-                    <td className="py-4 px-6 text-slate-400 font-medium">
-                      {formatKolkataTime(log.createdAt)}
-                    </td>
-                    <td className="py-4 px-6 font-mono text-slate-400">
-                      {Math.floor(log.duration / 60)}m {log.duration % 60}s
-                    </td>
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`font-semibold ${
-                            log.sentimentScore >= 75
-                              ? "text-emerald-400"
-                              : log.sentimentScore >= 45
-                              ? "text-indigo-400"
-                              : "text-rose-400"
-                          }`}
-                        >
-                          {log.sentimentScore}%
-                        </span>
-                        <div className="w-16 bg-slate-950 border border-slate-850 h-2 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              log.sentimentScore >= 75
-                                ? "bg-emerald-500"
-                                : log.sentimentScore >= 45
-                                ? "bg-indigo-500"
-                                : "bg-rose-500"
-                            }`}
-                            style={{ width: `${log.sentimentScore}%` }}
-                          ></div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6 text-center">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide inline-block ${
-                          log.leadStatus === "APPOINTMENT_BOOKED"
-                            ? "bg-fuchsia-950/40 border border-fuchsia-900 text-fuchsia-400"
-                            : log.leadStatus.includes("INTERESTED")
-                            ? "bg-emerald-950/40 border border-emerald-900 text-emerald-400"
-                            : log.leadStatus === "CALLBACK_REQUESTED"
-                            ? "bg-amber-950/40 border border-amber-900 text-amber-400"
-                            : "bg-slate-800 border border-slate-700 text-slate-400"
-                        }`}
-                      >
-                        {log.leadStatus.replace("_", " ")}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6 text-right">
-                      <ChevronRight className="text-slate-650 group-hover:text-slate-300 transition-colors" size={15} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <section>
+        <h3 className="mb-1.5 text-[13px] font-medium text-ink">Recording</h3>
+        {playable && !audioFailed ? (
+          <div className="space-y-1.5">
+            <audio controls preload="none" src={log.recordingUrl!} onError={() => setAudioFailed(true)} className="w-full" />
+            <a
+              href={log.recordingUrl!}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs text-ink-3 hover:text-accent-ink"
+            >
+              Open in a new tab <ExternalLink size={12} />
+            </a>
           </div>
-        </div>
-      )}
+        ) : (
+          <p className="text-sm text-ink-3">
+            {audioFailed ? "The recording couldn't be played here. It may need your provider login." : "No recording for this call."}
+          </p>
+        )}
+      </section>
 
-      {/* Transcript Detail Drawer Modal */}
-      {selectedLog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-end">
-          {/* Backdrop */}
-          <div onClick={() => setSelectedLog(null)} className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm"></div>
-
-          {/* Drawer Container */}
-          <div className="relative w-full max-w-2xl h-full bg-slate-900 border-l border-slate-800 shadow-2xl flex flex-col justify-between animate-slide-left z-10">
-            {/* Header */}
-            <div className="px-6 py-4 bg-slate-850 border-b border-slate-800 flex justify-between items-center">
-              <div>
-                <h2 className="font-bold text-slate-100 flex items-center gap-2">
-                  <User size={16} className="text-indigo-400" />
-                  {selectedLog.customer.name}
-                </h2>
-                <p className="text-[10px] text-slate-550 uppercase font-semibold mt-0.5">
-                  Call Record: {formatKolkataTime(selectedLog.createdAt)}
-                </p>
-              </div>
-              <button onClick={() => setSelectedLog(null)} className="text-slate-400 hover:text-white font-bold text-sm">✕</button>
-            </div>
-
-            {/* Scrollable Content */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              {/* Stats Summary cards */}
-              <div className="grid grid-cols-3 gap-4">
-                <div className="p-3 bg-slate-950/50 border border-slate-850 rounded-xl text-center">
-                  <span className="text-[9px] text-slate-500 font-bold uppercase">Duration</span>
-                  <p className="text-sm font-mono font-bold text-slate-200 mt-1">
-                    {Math.floor(selectedLog.duration / 60)}m {selectedLog.duration % 60}s
-                  </p>
-                </div>
-                <div className="p-3 bg-slate-950/50 border border-slate-850 rounded-xl text-center">
-                  <span className="text-[9px] text-slate-500 font-bold uppercase">Sentiment</span>
-                  <p className="text-sm font-bold text-indigo-400 mt-1">{selectedLog.sentimentScore}%</p>
-                </div>
-                <div className="p-3 bg-slate-950/50 border border-slate-850 rounded-xl text-center">
-                  <span className="text-[9px] text-slate-500 font-bold uppercase">Lead Status</span>
-                  <p className="text-[10px] font-bold text-slate-200 mt-1 truncate">
-                    {selectedLog.leadStatus.replace("_", " ")}
-                  </p>
-                </div>
-              </div>
-
-              {/* Call Summary */}
-              {selectedLog.summary && (
-                <div className="space-y-2">
-                  <span className="block text-[10px] text-slate-500 font-bold uppercase tracking-wider flex items-center gap-1">
-                    <FileText size={12} className="text-indigo-400" />
-                    AI Executive Summary
-                  </span>
-                  <p className="text-xs text-slate-350 leading-relaxed bg-slate-950 p-4 rounded-xl border border-slate-850">
-                    {selectedLog.summary}
-                  </p>
-                </div>
-              )}
-
-              {/* Simulated Recording Audio Player */}
-              <div className="p-4 bg-slate-950/80 border border-slate-850 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Volume2 size={16} className="text-indigo-400" />
-                    <span className="text-xs font-bold text-slate-200">Call Recording Playback</span>
-                  </div>
-                  {/* Speed toggle */}
-                  <button
-                    onClick={() => setPlaySpeed((s) => (s === 1 ? 1.5 : s === 1.5 ? 2 : 1))}
-                    className="text-[10px] font-bold bg-slate-900 border border-slate-800 text-indigo-400 px-2 py-0.5 rounded"
+      <section>
+        <h3 className="mb-2 text-[13px] font-medium text-ink">Transcript</h3>
+        {transcript.length === 0 ? (
+          <p className="text-sm text-ink-3">No transcript for this call.</p>
+        ) : (
+          <ol className="space-y-3">
+            {transcript.map((turn, i) => {
+              const caller = isCaller(turn.role);
+              return (
+                <li key={i} className={cx("flex flex-col", caller ? "items-start" : "items-end")}>
+                  <span className="mb-0.5 text-[11px] text-ink-3">{caller ? "BoloSetu" : log.customer.name.split(" ")[0]}</span>
+                  <p
+                    className={cx(
+                      "max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-relaxed",
+                      caller ? "rounded-tl-sm bg-surface-2 text-ink" : "rounded-tr-sm bg-accent-soft text-ink"
+                    )}
                   >
-                    {playSpeed}x Speed
-                  </button>
-                </div>
-
-                {/* Progress bar and controls */}
-                <div className="flex items-center gap-4">
-                  <button
-                    onClick={handlePlayToggle}
-                    className="p-3 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg transition-all"
-                  >
-                    {isPlaying ? <Pause size={15} /> : <Play size={15} className="ml-0.5" />}
-                  </button>
-
-                  <div className="flex-1 bg-slate-900 border border-slate-850 h-2.5 rounded-full overflow-hidden relative cursor-pointer">
-                    <div
-                      className="bg-indigo-500 h-full rounded-full transition-all duration-100"
-                      style={{ width: `${playProgress}%` }}
-                    ></div>
-                  </div>
-
-                  <span className="text-[10px] text-slate-500 font-mono font-semibold">
-                    {Math.floor(((selectedLog.duration * playProgress) / 100) / 60)}:
-                    {String(Math.floor(((selectedLog.duration * playProgress) / 100) % 60)).padStart(2, "0")}
-                  </span>
-                </div>
-              </div>
-
-              {/* Chat Bubble Transcript Feed */}
-              <div className="space-y-4">
-                <span className="block text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                  Full Conversation Transcript
-                </span>
-
-                <div className="space-y-3.5 bg-slate-950 p-5 rounded-2xl border border-slate-850 max-h-[300px] overflow-y-auto">
-                  {parsedTranscript(selectedLog.transcriptJSON).length === 0 ? (
-                    <p className="text-center text-slate-650 text-xs italic">No transcript recorded for this call.</p>
-                  ) : (
-                    parsedTranscript(selectedLog.transcriptJSON).map((m, idx) => (
-                      <div
-                        key={idx}
-                        className={`flex flex-col ${
-                          m.role === "ai" ? "items-start" : "items-end"
-                        }`}
-                      >
-                        <span className="text-[9px] text-slate-500 mb-1 font-semibold uppercase">
-                          {m.role === "ai" ? "AI ASSISTANT (BoloSetu)" : "CUSTOMER"}
-                        </span>
-                        <div
-                          className={`max-w-[85%] px-4 py-2 rounded-xl text-xs leading-relaxed ${
-                            m.role === "ai"
-                              ? "bg-slate-900 text-slate-300 rounded-tl-none border border-slate-800"
-                              : "bg-indigo-900/40 text-slate-200 rounded-tr-none border border-indigo-950"
-                          }`}
-                        >
-                          {m.text}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                    {turn.text}
+                  </p>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </section>
     </div>
   );
 }

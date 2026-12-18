@@ -1,39 +1,14 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
+import { ArrowRight, CalendarCheck, Clock, PhoneCall, RefreshCw, ThumbsUp, Upload } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import LandingPage from "@/components/LandingPage";
-import {
-  Users,
-  PhoneCall,
-  PhoneOff,
-  UserCheck,
-  CalendarCheck,
-  Clock,
-  TrendingUp,
-  Activity,
-  Heart,
-  Calendar,
-  PhoneIncoming,
-  RefreshCcw,
-  Sparkles,
-  Megaphone
-} from "lucide-react";
-import {
-  BarChart,
-  Bar,
-  LineChart,
-  Line,
-  PieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend
-} from "recharts";
+import { Badge, Button, ButtonLink, Card, EmptyState, PageHeader, Skeleton, Stat, cx } from "@/components/ui";
+import { formatDuration, humanize, leadTone, timeAgo, campaignTone } from "@/lib/display";
+import { useCssVars } from "@/lib/use-css-vars";
 
 interface DashboardData {
   stats: {
@@ -49,258 +24,455 @@ interface DashboardData {
     successRate: number;
     conversionRate: number;
   };
-  notifications: any[];
   charts: {
-    dailyCalls: any[];
-    hourlyCalls: any[];
-    leadConversion: any[];
-    customerSentiment: any[];
-    campaignPerformance: any[];
+    dailyCalls: { day: string; calls: number }[];
+    leadConversion: { name: string; value: number }[];
+    customerSentiment: { name: string; value: number }[];
+    campaignPerformance: { id?: string; name: string; status?: string; completed: number; interested: number; appointments: number }[];
   };
 }
 
-export default function Dashboard() {
-  const { status } = useSession();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+interface RecentCall {
+  id: string;
+  leadStatus: string;
+  duration: number;
+  createdAt: string;
+  customer: { name: string };
+  campaign: { name: string };
+}
 
-  async function fetchStats() {
+const REFRESH_MS = 60_000;
+
+function greeting(): string {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-IN", { hour: "numeric", hour12: false, timeZone: "Asia/Kolkata" }).format(new Date())
+  );
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
+}
+
+function useDashboard(enabled: boolean) {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [recent, setRecent] = useState<RecentCall[]>([]);
+  const [error, setError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setRefreshing(true);
     try {
-      setIsRefreshing(true);
-      const res = await fetch("/api/dashboard-stats");
-      if (res.ok) {
-        const statsData = await res.json();
-        setData(statsData);
-      }
-    } catch (err) {
-      console.error("Error loading dashboard statistics:", err);
+      const [statsRes, callsRes] = await Promise.all([fetch("/api/dashboard-stats"), fetch("/api/calls?limit=5")]);
+      if (!statsRes.ok) throw new Error(String(statsRes.status));
+      setData(await statsRes.json());
+      if (callsRes.ok) setRecent(await callsRes.json());
+      setError(false);
+      setUpdatedAt(Date.now());
+    } catch {
+      setError(true);
     } finally {
-      setLoading(false);
-      setIsRefreshing(false);
+      setRefreshing(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    if (status === "authenticated") {
-      fetchStats();
-    } else if (status === "unauthenticated") {
-      setLoading(false);
-    }
-  }, [status]);
+    if (!enabled) return;
+    const first = setTimeout(load, 0);
+    // Keep the numbers live while the tab is visible.
+    const timer = setInterval(() => document.visibilityState === "visible" && load(), REFRESH_MS);
+    const onVisible = () => document.visibilityState === "visible" && load();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [enabled, load]);
 
-  if (status === "loading" || (status === "authenticated" && loading)) {
+  return { data, recent, error, refreshing, updatedAt, reload: load };
+}
+
+/** Re-renders every 30s so "Updated x min ago" stays honest. */
+function useNow(intervalMs = 30_000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return now;
+}
+
+export default function Home() {
+  const { status } = useSession();
+  if (status === "unauthenticated") return <LandingPage />;
+  if (status === "loading") return null;
+  return <Dashboard />;
+}
+
+function Dashboard() {
+  const { data: session } = useSession();
+  const { data, recent, error, refreshing, updatedAt, reload } = useDashboard(true);
+  const now = useNow();
+  const firstName = session?.user?.name?.split(" ")[0];
+
+  const header = (
+    <PageHeader
+      title={firstName ? `${greeting()}, ${firstName}` : greeting()}
+      description="Here's how your calling is going."
+      actions={
+        <>
+          {updatedAt && (
+            <span className="text-[13px] text-ink-3" aria-live="polite">
+              Updated {timeAgo(updatedAt, now)}
+            </span>
+          )}
+          <Button
+            size="sm"
+            onClick={reload}
+            disabled={refreshing}
+            icon={<RefreshCw size={15} className={cx(refreshing && "animate-spin")} />}
+          >
+            Refresh
+          </Button>
+        </>
+      }
+    />
+  );
+
+  if (!data) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4">
-        <div className="h-10 w-10 border-4 border-t-indigo-500 border-r-indigo-500 border-b-slate-800 border-l-slate-800 rounded-full animate-spin"></div>
-        <p className="text-slate-400 text-sm font-semibold tracking-wider uppercase">Loading BoloSetu AI...</p>
-      </div>
+      <>
+        {header}
+        {error ? (
+          <Card>
+            <EmptyState
+              title="Couldn't load your dashboard"
+              description="Check your connection and try again."
+              action={<Button onClick={reload}>Try again</Button>}
+            />
+          </Card>
+        ) : (
+          <div className="space-y-4" aria-busy="true">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-[104px] rounded-xl" />
+              ))}
+            </div>
+            <Skeleton className="h-80 rounded-xl" />
+          </div>
+        )}
+      </>
     );
   }
 
-  if (status === "unauthenticated") {
-    return <LandingPage />;
-  }
-
-  if (!data) return <div className="p-6 text-slate-400">Failed to load console statistics. Please refresh.</div>;
-
   const { stats, charts } = data;
-  const COLORS = ["#6366f1", "#a855f7", "#ef4444"]; // Indigo, Purple, Rose
-
-  const statCards = [
-    { name: "Total Leads", value: stats.totalCustomers, icon: Users, color: "text-indigo-400", bg: "bg-indigo-950/20 border-indigo-900/50" },
-    { name: "Calls Completed", value: stats.callsCompleted, icon: PhoneCall, color: "text-emerald-400", bg: "bg-emerald-950/20 border-emerald-900/50" },
-    { name: "Calls Pending", value: stats.callsPending, icon: Activity, color: "text-amber-400", bg: "bg-amber-950/20 border-amber-900/50" },
-    { name: "Calls Failed", value: stats.callsFailed, icon: PhoneOff, color: "text-rose-400", bg: "bg-rose-950/20 border-rose-900/50" },
-    { name: "Interested Leads", value: stats.interestedLeads, icon: UserCheck, color: "text-violet-400", bg: "bg-violet-950/20 border-violet-900/50" },
-    { name: "Follow-up Calls", value: stats.followUpRequired, icon: PhoneIncoming, color: "text-cyan-400", bg: "bg-cyan-950/20 border-cyan-900/50" },
-    { name: "Appointments Booked", value: stats.appointmentsBooked, icon: CalendarCheck, color: "text-fuchsia-400", bg: "bg-fuchsia-950/20 border-fuchsia-900/50" },
-    { name: "Avg Call Duration", value: `${stats.averageCallDuration}s`, icon: Clock, color: "text-pink-400", bg: "bg-pink-950/20 border-pink-900/50" },
-    { name: "AI Sentiment Score", value: `${stats.averageSentiment}%`, icon: Heart, color: "text-sky-400", bg: "bg-sky-950/20 border-sky-900/50" },
-    { name: "Success Rate", value: `${stats.successRate}%`, icon: TrendingUp, color: "text-teal-400", bg: "bg-teal-950/20 border-teal-900/50" },
-  ];
+  const hasCalls = charts.dailyCalls.some((d) => d.calls > 0) || recent.length > 0;
 
   return (
-    <div className="space-y-8 animate-fade-in">
-      {/* Top Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-white to-slate-400 bg-clip-text text-transparent flex items-center gap-2">
-            Welcome Back, Telecalling Admin <Sparkles size={20} className="text-amber-400" />
-          </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Real-time outbound campaign analytics, AI conversations, and lead conversions.
-          </p>
-        </div>
-        <div>
-          <button
-            onClick={fetchStats}
-            disabled={isRefreshing}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-200 transition-all disabled:opacity-50"
-          >
-            <RefreshCcw size={16} className={isRefreshing ? "animate-spin" : ""} />
-            Refresh Stats
-          </button>
-        </div>
+    <>
+      {header}
+
+      {error && (
+        <p className="mb-4 text-[13px] text-warn">Couldn&apos;t refresh just now. Showing the last numbers we loaded.</p>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat
+          label="Leads called"
+          icon={PhoneCall}
+          value={stats.callsCompleted}
+          hint={`${stats.callsPending} waiting · ${stats.callsFailed} failed`}
+        />
+        <Stat
+          label="Interested"
+          icon={ThumbsUp}
+          value={stats.interestedLeads}
+          hint={`${stats.followUpRequired} asked for a call back`}
+        />
+        <Stat
+          label="Visits booked"
+          icon={CalendarCheck}
+          value={stats.appointmentsBooked}
+          hint={`${stats.conversionRate}% of all leads`}
+        />
+        <Stat
+          label="Avg. call length"
+          icon={Clock}
+          value={formatDuration(stats.averageCallDuration)}
+          hint={`${stats.successRate}% positive outcomes`}
+        />
       </div>
 
-      {/* Stats Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-        {statCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <div
-              key={card.name}
-              className={`p-5 rounded-2xl border ${card.bg} flex flex-col justify-between transition-all duration-300 hover:scale-102 hover:shadow-lg`}
+      {!hasCalls ? (
+        <Card className="mt-4">
+          <EmptyState
+            icon={PhoneCall}
+            title="No calls yet"
+            description="Import your leads, start a campaign, or try a test call in the simulator."
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                <ButtonLink href="/customers" variant="primary" icon={<Upload size={16} />}>
+                  Import leads
+                </ButtonLink>
+                <ButtonLink href="/simulator">Try a test call</ButtonLink>
+              </div>
+            }
+          />
+        </Card>
+      ) : (
+        <>
+          <div className="mt-4 grid gap-4 lg:grid-cols-3">
+            <Card title="Calls per day" description="Last 7 days" className="lg:col-span-2">
+              <DailyCallsChart data={charts.dailyCalls} />
+            </Card>
+            <Card title="Lead funnel" description="From import to booked visit">
+              <Funnel steps={charts.leadConversion} />
+            </Card>
+          </div>
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-3">
+            <Card
+              title="Recent calls"
+              className="lg:col-span-2"
+              flush
+              action={
+                <Link href="/logs" className="inline-flex items-center gap-1 text-[13px] font-medium text-accent-ink hover:underline">
+                  All calls <ArrowRight size={14} />
+                </Link>
+              }
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-450 uppercase tracking-wider">{card.name}</span>
-                <Icon className={card.color} size={18} />
-              </div>
-              <div className="mt-4">
-                <span className="text-2xl font-bold text-slate-100 tracking-tight">{card.value}</span>
-              </div>
+              <RecentCalls calls={recent} now={now} />
+            </Card>
+            <Card title="Customer mood" description={`Average score ${stats.averageSentiment}/100`}>
+              <SentimentSplit items={charts.customerSentiment} />
+            </Card>
+          </div>
+
+          {charts.campaignPerformance.length > 0 && (
+            <Card title="Campaigns" className="mt-4" flush>
+              <CampaignTable rows={charts.campaignPerformance} />
+            </Card>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ charts */
+
+function DailyCallsChart({ data }: { data: { day: string; calls: number }[] }) {
+  const c = useCssVars(["chart-bar", "chart-grid", "chart-axis", "surface", "border", "ink", "surface-2"] as const);
+  const total = data.reduce((sum, d) => sum + d.calls, 0);
+  return (
+    <figure>
+      <figcaption className="mb-3 text-sm text-ink-2">
+        <span className="text-lg font-semibold text-ink">{total}</span> calls this week
+      </figcaption>
+      <div className="h-56 sm:h-64" aria-hidden>
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -24 }} barCategoryGap="28%">
+            <CartesianGrid vertical={false} stroke={c["chart-grid"]} />
+            <XAxis dataKey="day" tickLine={false} axisLine={{ stroke: c["chart-grid"] }} tick={{ fill: c["chart-axis"], fontSize: 12 }} />
+            <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: c["chart-axis"], fontSize: 12 }} width={48} />
+            <Tooltip
+              cursor={{ fill: c["surface-2"] }}
+              contentStyle={{
+                background: c.surface,
+                border: `1px solid ${c.border}`,
+                borderRadius: 8,
+                color: c.ink,
+                fontSize: 13,
+                boxShadow: "0 8px 24px rgba(0,0,0,.12)",
+              }}
+              labelStyle={{ color: c.ink, fontWeight: 600 }}
+              itemStyle={{ color: c.ink }}
+              formatter={(value) => [`${value} calls`, ""]}
+              separator=""
+            />
+            <Bar dataKey="calls" fill={c["chart-bar"]} radius={[4, 4, 0, 0]} maxBarSize={40} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      <table className="sr-only">
+        <caption>Calls per day, last 7 days</caption>
+        <tbody>
+          {data.map((d) => (
+            <tr key={d.day}>
+              <th scope="row">{d.day}</th>
+              <td>{d.calls}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
+  );
+}
+
+const FUNNEL_LABELS: Record<string, string> = {
+  "Imported Leads": "Imported",
+  "Connected Calls": "Connected",
+  "Interested Leads": "Interested",
+  "Appointments Booked": "Visit booked",
+};
+
+function Funnel({ steps }: { steps: { name: string; value: number }[] }) {
+  const top = Math.max(1, steps[0]?.value ?? 1);
+  return (
+    <ol className="space-y-4">
+      {steps.map((s) => {
+        const pct = Math.round((s.value / top) * 100);
+        return (
+          <li key={s.name}>
+            <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
+              <span className="text-ink-2">{FUNNEL_LABELS[s.name] ?? s.name}</span>
+              <span className="tabular font-medium text-ink">
+                {s.value}
+                <span className="ml-1.5 text-xs font-normal text-ink-3">{pct}%</span>
+              </span>
             </div>
+            <div className="h-2 overflow-hidden rounded-full bg-surface-2">
+              <div className="h-full rounded-full bg-[var(--chart-bar)] transition-[width] duration-500" style={{ width: `${Math.max(pct, s.value ? 2 : 0)}%` }} />
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+const SENTIMENT = [
+  { key: "Positive", color: "var(--chart-pos)" },
+  { key: "Neutral", color: "var(--chart-mid)" },
+  { key: "Negative", color: "var(--chart-neg)" },
+];
+
+function SentimentSplit({ items }: { items: { name: string; value: number }[] }) {
+  const values = SENTIMENT.map((s) => ({
+    ...s,
+    value: items.find((i) => i.name.startsWith(s.key))?.value ?? 0,
+  }));
+  const total = values.reduce((sum, v) => sum + v.value, 0);
+  if (!total) return <EmptyState compact title="No scored calls yet" />;
+  return (
+    <div>
+      <div className="flex h-3 gap-0.5 overflow-hidden rounded-full" role="img" aria-label="Customer mood split">
+        {values
+          .filter((v) => v.value > 0)
+          .map((v) => (
+            <div key={v.key} style={{ width: `${(v.value / total) * 100}%`, background: v.color }} className="first:rounded-l-full last:rounded-r-full" />
+          ))}
+      </div>
+      <ul className="mt-5 space-y-3">
+        {values.map((v) => (
+          <li key={v.key} className="flex items-center justify-between gap-2 text-sm">
+            <span className="flex items-center gap-2 text-ink-2">
+              <span className="h-2.5 w-2.5 rounded-sm" style={{ background: v.color }} aria-hidden />
+              {v.key}
+            </span>
+            <span className="tabular font-medium text-ink">
+              {v.value}
+              <span className="ml-1.5 text-xs font-normal text-ink-3">{Math.round((v.value / total) * 100)}%</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-4 text-xs text-ink-3">Positive is a score of 75+, negative below 45.</p>
+    </div>
+  );
+}
+
+function RecentCalls({ calls, now }: { calls: RecentCall[]; now: number }) {
+  if (!calls.length) return <EmptyState compact title="No calls yet" />;
+  return (
+    <ul className="divide-y divide-line">
+      {calls.map((call) => (
+        <li key={call.id}>
+          <Link href={`/logs?call=${call.id}`} className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-surface-2 sm:px-5">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-ink">{call.customer?.name ?? "Unknown"}</p>
+              <p className="truncate text-xs text-ink-3">
+                {call.campaign?.name} · {timeAgo(call.createdAt, now)}
+              </p>
+            </div>
+            <span className="tabular hidden text-[13px] text-ink-3 sm:block">{formatDuration(call.duration)}</span>
+            <Badge tone={leadTone(call.leadStatus)}>{humanize(call.leadStatus)}</Badge>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function interestRate(r: DashboardData["charts"]["campaignPerformance"][number]) {
+  return r.completed ? Math.round(((r.interested + r.appointments) / r.completed) * 100) : 0;
+}
+
+function CampaignTable({ rows }: { rows: DashboardData["charts"]["campaignPerformance"] }) {
+  return (
+    <>
+      {/* Phones: one compact row per campaign */}
+      <ul className="divide-y divide-line sm:hidden">
+        {rows.map((r) => {
+          const rate = interestRate(r);
+          return (
+            <li key={r.id ?? r.name} className="px-4 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-sm font-medium text-ink">{r.name}</span>
+                {r.status && r.status !== "RUNNING" && <Badge tone={campaignTone(r.status)}>{humanize(r.status)}</Badge>}
+              </div>
+              <p className="tabular mt-1 text-xs text-ink-3">
+                {r.completed} calls · {r.interested} interested · {r.appointments} booked
+              </p>
+              <div className="mt-2 flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
+                  <div className="h-full rounded-full bg-[var(--chart-bar)]" style={{ width: `${rate}%` }} />
+                </div>
+                <span className="tabular w-9 text-right text-xs text-ink-2">{rate}%</span>
+              </div>
+            </li>
           );
         })}
-      </div>
-
-      {/* Main Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Daily call charts */}
-        <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl lg:col-span-2">
-          <h3 className="font-semibold text-sm text-slate-350 mb-6 flex items-center gap-2">
-            <Activity size={16} className="text-indigo-400" />
-            Daily Call Volume (Last 7 Days)
-          </h3>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={charts.dailyCalls}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} />
-                <YAxis stroke="#94a3b8" fontSize={11} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", borderRadius: "12px", color: "#f8fafc" }}
-                />
-                <Bar dataKey="calls" fill="#6366f1" radius={[4, 4, 0, 0]} barSize={28} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Sentiment Analysis */}
-        <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl">
-          <h3 className="font-semibold text-sm text-slate-350 mb-6 flex items-center gap-2">
-            <Heart size={16} className="text-rose-400" />
-            Customer Sentiment Distribution
-          </h3>
-          <div className="h-56 relative flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={charts.customerSentiment}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={80}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {charts.customerSentiment.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", borderRadius: "12px", color: "#f8fafc" }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-            {/* Center stat */}
-            <div className="absolute flex flex-col items-center">
-              <span className="text-2xl font-extrabold text-slate-100">{stats.averageSentiment}%</span>
-              <span className="text-[10px] text-slate-400 uppercase font-semibold">Avg Positivity</span>
-            </div>
-          </div>
-          {/* Legend */}
-          <div className="flex justify-center gap-4 mt-2">
-            {charts.customerSentiment.map((item, idx) => (
-              <div key={item.name} className="flex items-center gap-1.5 text-xs text-slate-400">
-                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS[idx] }}></span>
-                <span>{item.name.split(" ")[0]}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Second Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Hourly Volume */}
-        <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl">
-          <h3 className="font-semibold text-sm text-slate-350 mb-6 flex items-center gap-2">
-            <Clock size={16} className="text-amber-400" />
-            Hourly Distribution (Today)
-          </h3>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={charts.hourlyCalls}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="hour" stroke="#94a3b8" fontSize={11} />
-                <YAxis stroke="#94a3b8" fontSize={11} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", borderRadius: "12px", color: "#f8fafc" }}
-                />
-                <Line type="monotone" dataKey="calls" stroke="#a855f7" strokeWidth={2.5} dot={{ r: 4 }} activeDot={{ r: 6 }} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Lead Funnel */}
-        <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl">
-          <h3 className="font-semibold text-sm text-slate-350 mb-6 flex items-center gap-2">
-            <TrendingUp size={16} className="text-emerald-400" />
-            Lead Qualification Funnel
-          </h3>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={charts.leadConversion} layout="vertical">
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis type="number" stroke="#94a3b8" fontSize={11} />
-                <YAxis dataKey="name" type="category" stroke="#94a3b8" fontSize={11} width={120} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", borderRadius: "12px", color: "#f8fafc" }}
-                />
-                <Bar dataKey="value" fill="#22c55e" radius={[0, 4, 4, 0]} barSize={20} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </div>
-
-      {/* Campaign Performance Comparison */}
-      <div className="p-6 bg-slate-900 border border-slate-800 rounded-2xl">
-        <h3 className="font-semibold text-sm text-slate-350 mb-6 flex items-center gap-2">
-          <Megaphone size={16} className="text-indigo-400" />
-          Active Campaign Lead Ingestion Comparison
-        </h3>
-        <div className="h-72">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={charts.campaignPerformance}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="name" stroke="#94a3b8" fontSize={11} />
-              <YAxis stroke="#94a3b8" fontSize={11} />
-              <Tooltip
-                contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", borderRadius: "12px", color: "#f8fafc" }}
-              />
-              <Legend verticalAlign="top" height={36} wrapperStyle={{ fontSize: "12px", color: "#94a3b8" }} />
-              <Bar dataKey="completed" name="Calls Placed" fill="#6366f1" radius={[3, 3, 0, 0]} barSize={16} />
-              <Bar dataKey="interested" name="Qualified Leads" fill="#a855f7" radius={[3, 3, 0, 0]} barSize={16} />
-              <Bar dataKey="appointments" name="Meetings Booked" fill="#eab308" radius={[3, 3, 0, 0]} barSize={16} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
+      </ul>
+    <div className="hidden overflow-x-auto sm:block">
+      <table className="w-full min-w-[520px] text-sm">
+        <thead>
+          <tr className="border-b border-line text-left text-xs text-ink-3">
+            <th className="px-4 py-2.5 font-medium sm:px-5">Campaign</th>
+            <th className="px-3 py-2.5 text-right font-medium">Calls</th>
+            <th className="px-3 py-2.5 text-right font-medium">Interested</th>
+            <th className="px-3 py-2.5 text-right font-medium">Booked</th>
+            <th className="w-40 px-4 py-2.5 font-medium sm:px-5">Interest rate</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {rows.map((r) => {
+            const rate = interestRate(r);
+            return (
+              <tr key={r.id ?? r.name}>
+                <td className="max-w-[16rem] px-4 py-3 sm:px-5">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium text-ink">{r.name}</span>
+                    {r.status && r.status !== "RUNNING" && <Badge tone={campaignTone(r.status)}>{humanize(r.status)}</Badge>}
+                  </div>
+                </td>
+                <td className="tabular px-3 py-3 text-right text-ink-2">{r.completed}</td>
+                <td className="tabular px-3 py-3 text-right text-ink-2">{r.interested}</td>
+                <td className="tabular px-3 py-3 text-right text-ink-2">{r.appointments}</td>
+                <td className="px-4 py-3 sm:px-5">
+                  <div className="flex items-center gap-2">
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
+                      <div className="h-full rounded-full bg-[var(--chart-bar)]" style={{ width: `${rate}%` }} />
+                    </div>
+                    <span className="tabular w-9 text-right text-xs text-ink-2">{rate}%</span>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
+    </>
   );
 }

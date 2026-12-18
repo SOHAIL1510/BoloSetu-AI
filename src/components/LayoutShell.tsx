@@ -1,28 +1,30 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import {
-  LayoutDashboard,
-  Megaphone,
-  Users,
-  Cpu,
-  PhoneCall,
-  BookOpen,
-  History,
-  Settings as SettingsIcon,
   Bell,
+  BookOpen,
   CheckCircle2,
   AlertTriangle,
+  FileText,
+  History,
   Info,
-  Menu,
-  X,
-  Phone,
+  LayoutDashboard,
   LogOut,
-  User as UserIcon
+  Megaphone,
+  Menu,
+  PhoneCall,
+  Settings,
+  Users,
+  X,
+  XCircle,
 } from "lucide-react";
+import { BrandName } from "@/components/Brand";
+import { cx, IconButton } from "@/components/ui";
+import { initials, timeAgo } from "@/lib/display";
 
 interface Notification {
   id: string;
@@ -33,309 +35,305 @@ interface Notification {
   createdAt: string;
 }
 
+type SessionUser = { name?: string | null; email?: string | null; organizationName?: string; role?: string };
+
+const NAV = [
+  {
+    group: "Calling",
+    items: [
+      { name: "Dashboard", href: "/", icon: LayoutDashboard },
+      { name: "Campaigns", href: "/campaigns", icon: Megaphone },
+      { name: "Leads", href: "/customers", icon: Users },
+      { name: "Call simulator", href: "/simulator", icon: PhoneCall },
+      { name: "Call logs", href: "/logs", icon: History },
+    ],
+  },
+  {
+    group: "Setup",
+    items: [
+      { name: "Call scripts", href: "/prompts", icon: FileText },
+      { name: "Knowledge base", href: "/knowledge-base", icon: BookOpen },
+      { name: "Settings", href: "/settings", icon: Settings },
+    ],
+  },
+];
+
+const READ_KEY = "bolosetu:read-notifications";
+
+function loadReadIds(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(READ_KEY) || "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Polls notifications while the tab is visible. */
+function useNotifications(enabled: boolean) {
+  const [items, setItems] = useState<Notification[]>([]);
+  const [readIds, setReadIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    // Read state is kept in the browser; there is no server endpoint for it yet.
+    const stored = loadReadIds();
+
+    async function load() {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await fetch("/api/dashboard-stats");
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.notifications)) {
+          setItems(data.notifications);
+          setReadIds(stored);
+        }
+      } catch {
+        /* offline: keep what we have */
+      }
+    }
+
+    load();
+    const timer = setInterval(load, 30000);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+    };
+  }, [enabled]);
+
+  const unread = items.filter((n) => !n.isRead && !readIds.has(n.id)).length;
+
+  const markAllRead = useCallback(() => {
+    const next = new Set([...readIds, ...items.map((n) => n.id)]);
+    setReadIds(next);
+    try {
+      localStorage.setItem(READ_KEY, JSON.stringify([...next].slice(-200)));
+    } catch {
+      /* storage full or blocked */
+    }
+  }, [items, readIds]);
+
+  return { items, unread, isRead: (n: Notification) => n.isRead || readIds.has(n.id), markAllRead };
+}
+
+function NotificationIcon({ type }: { type: string }) {
+  if (type === "SUCCESS") return <CheckCircle2 size={16} className="text-good" />;
+  if (type === "WARNING") return <AlertTriangle size={16} className="text-warn" />;
+  if (type === "ERROR") return <XCircle size={16} className="text-bad" />;
+  return <Info size={16} className="text-info" />;
+}
+
+function NotificationsButton({ notifications }: { notifications: ReturnType<typeof useNotifications> }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const { items, unread, isRead, markAllRead } = notifications;
+
+  return (
+    <div className="relative" ref={ref}>
+      <IconButton
+        label={unread ? `Notifications, ${unread} unread` : "Notifications"}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="relative"
+      >
+        <Bell size={18} />
+        {unread > 0 && (
+          <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-on-accent">
+            {unread}
+          </span>
+        )}
+      </IconButton>
+
+      {open && (
+        <div className="animate-rise fixed inset-x-3 top-16 z-50 overflow-hidden rounded-xl border border-line bg-surface shadow-pop sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-96 lg:left-0 lg:right-auto">
+          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <span className="text-sm font-semibold text-ink">Notifications</span>
+            {unread > 0 && (
+              <button onClick={markAllRead} className="text-[13px] font-medium text-accent-ink hover:underline">
+                Mark all as read
+              </button>
+            )}
+          </div>
+          <div className="max-h-[60dvh] divide-y divide-line overflow-y-auto">
+            {items.length === 0 ? (
+              <p className="px-4 py-8 text-center text-sm text-ink-3">You&apos;re all caught up.</p>
+            ) : (
+              items.map((n) => (
+                <div key={n.id} className={cx("flex gap-3 px-4 py-3", !isRead(n) && "bg-accent-soft/40")}>
+                  <div className="mt-0.5">
+                    <NotificationIcon type={n.type} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-ink">{n.title}</p>
+                    <p className="mt-0.5 text-[13px] text-ink-2">{n.message}</p>
+                    <p className="mt-1 text-xs text-ink-3">{timeAgo(n.createdAt)}</p>
+                  </div>
+                  {!isRead(n) && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="Unread" />}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NavLinks({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
+  return (
+    <nav className="space-y-6" aria-label="Main">
+      {NAV.map((section) => (
+        <div key={section.group}>
+          <p className="mb-1.5 px-3 text-xs font-medium text-ink-3">{section.group}</p>
+          <ul className="space-y-0.5">
+            {section.items.map((item) => {
+              const active = item.href === "/" ? pathname === "/" : pathname === item.href || pathname.startsWith(item.href + "/");
+              const Icon = item.icon;
+              return (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    onClick={onNavigate}
+                    aria-current={active ? "page" : undefined}
+                    className={cx(
+                      "flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition-colors",
+                      active ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+                    )}
+                  >
+                    <Icon size={17} aria-hidden />
+                    {item.name}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+function UserCard({ user }: { user?: SessionUser }) {
+  const name = user?.name || user?.email || "Signed in";
+  return (
+    <div className="flex items-center gap-3 rounded-lg p-2">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-xs font-semibold text-ink-2">
+        {initials(user?.name || user?.email)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-ink">{name}</span>
+        {user?.email && user?.name && <span className="block truncate text-xs text-ink-3">{user.email}</span>}
+      </span>
+      <IconButton label="Sign out" onClick={() => signOut({ callbackUrl: "/login" })}>
+        <LogOut size={16} />
+      </IconButton>
+    </div>
+  );
+}
+
 export default function LayoutShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { data: session, status } = useSession();
-  
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
 
-  // If we are on login, register, or unauthenticated landing page, do not render any layout shell elements
-  const isAuthPage = pathname.startsWith("/login") || pathname.startsWith("/register") || (pathname === "/" && status === "unauthenticated");
+  // Public pages (and the landing page for signed-out visitors) render without the app chrome.
+  const isPublic =
+    pathname.startsWith("/login") || pathname.startsWith("/register") || (pathname === "/" && status !== "authenticated");
 
-  // Load notifications from the dashboard stats endpoint
+  const notifications = useNotifications(!isPublic && status === "authenticated");
+
+  // Close the mobile menu with Escape and lock page scroll while it is open.
   useEffect(() => {
-    if (isAuthPage) return;
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenuOpen(false);
+    document.addEventListener("keydown", onKey);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previous;
+    };
+  }, [menuOpen]);
 
-    async function loadNotifications() {
-      try {
-        const res = await fetch("/api/dashboard-stats");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.notifications) {
-            setNotifications(data.notifications);
-            setUnreadCount(data.notifications.filter((n: Notification) => !n.isRead).length);
-          }
-        }
-      } catch (err) {
-        console.error("Error fetching notifications:", err);
-      }
-    }
-    loadNotifications();
+  if (isPublic) return <>{children}</>;
 
-    const interval = setInterval(loadNotifications, 10000);
-    return () => clearInterval(interval);
-  }, [isAuthPage]);
-
-  if (isAuthPage) {
-    return <div className="h-full w-full">{children}</div>;
-  }
-
-  const markAllAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    setUnreadCount(0);
-  };
-
-  const navItems = [
-    { name: "Dashboard", href: "/", icon: LayoutDashboard },
-    { name: "Campaigns", href: "/campaigns", icon: Megaphone },
-    { name: "Customer Import", href: "/customers", icon: Users },
-    { name: "AI Prompt Builder", href: "/prompts", icon: Cpu },
-    { name: "Call Simulator", href: "/simulator", icon: PhoneCall },
-    { name: "Knowledge Base (RAG)", href: "/knowledge-base", icon: BookOpen },
-    { name: "Call Logs", href: "/logs", icon: History },
-    { name: "Settings", href: "/settings", icon: SettingsIcon },
-  ];
-
-  const userOrgName = (session?.user as any)?.organizationName || "My Workspace";
-  const userDisplayName = session?.user?.name || session?.user?.email || "Workspace User";
+  const user = session?.user as SessionUser | undefined;
+  const org = user?.organizationName || "Workspace";
 
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col bg-slate-900 border-r border-slate-800">
-        {/* Brand Header */}
-        <div className="flex items-center gap-3 px-6 py-5 border-b border-slate-800">
-          <div className="bg-indigo-600 p-2 rounded-lg text-white">
-            <Phone size={20} className="transform -rotate-12" />
-          </div>
-          <div>
-            <h1 className="font-bold text-lg tracking-wider bg-gradient-to-r from-indigo-400 to-purple-400 bg-clip-text text-transparent uppercase">
-              BoloSetu AI
-            </h1>
-            <p className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider">{userOrgName}</p>
-          </div>
+    <div className="min-h-dvh lg:pl-60">
+      {/* Desktop sidebar */}
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-surface lg:flex">
+        <div className="flex h-16 items-center justify-between gap-2 px-4">
+          <Link href="/" className="min-w-0 rounded-lg">
+            <BrandName org={org} />
+          </Link>
+          <NotificationsButton notifications={notifications} />
         </div>
-
-        {/* Navigation Links */}
-        <nav className="flex-1 px-4 py-6 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = pathname === item.href;
-            return (
-              <Link
-                key={item.name}
-                href={item.href}
-                className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
-                  isActive
-                    ? "bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-900/30"
-                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-100"
-                }`}
-              >
-                <Icon
-                  size={18}
-                  className={`transition-transform duration-300 group-hover:scale-110 ${
-                    isActive ? "text-white" : "text-slate-400 group-hover:text-indigo-400"
-                  }`}
-                />
-                <span className="font-medium text-sm">{item.name}</span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        {/* User Identity / Logout Area */}
-        <div className="p-4 border-t border-slate-800 bg-slate-950/40">
-          <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-900 border border-slate-800/80">
-            <div className="flex items-center gap-2 overflow-hidden">
-              <div className="h-7 w-7 rounded-lg bg-indigo-950 border border-indigo-900/60 flex items-center justify-center text-indigo-400 text-xs font-bold shrink-0">
-                <UserIcon size={14} />
-              </div>
-              <div className="text-left overflow-hidden">
-                <p className="text-xs font-bold text-slate-200 truncate leading-tight">{userDisplayName}</p>
-                <p className="text-[9px] text-slate-500 font-semibold truncate leading-none uppercase mt-0.5">Admin</p>
-              </div>
-            </div>
-            
-            <button
-              onClick={() => signOut({ callbackUrl: "/login" })}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-955/20 transition-all cursor-pointer"
-              title="Logout Account"
-            >
-              <LogOut size={14} />
-            </button>
-          </div>
+        <div className="flex-1 overflow-y-auto px-3 py-4">
+          <NavLinks pathname={pathname} />
+        </div>
+        <div className="border-t border-line p-2">
+          <UserCard user={user} />
         </div>
       </aside>
 
-      {/* Main Panel Container */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
-        {/* Top Navbar */}
-        <header className="h-16 flex items-center justify-between px-6 bg-slate-900/80 backdrop-blur-md border-b border-slate-800 z-10">
-          {/* Mobile Menu Button */}
-          <button
-            onClick={() => setIsMobileMenuOpen(true)}
-            className="md:hidden p-2 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-          >
-            <Menu size={20} />
-          </button>
+      {/* Mobile / tablet top bar */}
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-line bg-surface/95 px-2 backdrop-blur lg:hidden">
+        <IconButton label="Open menu" onClick={() => setMenuOpen(true)}>
+          <Menu size={20} />
+        </IconButton>
+        <Link href="/" className="rounded-lg">
+          <BrandName />
+        </Link>
+        <NotificationsButton notifications={notifications} />
+      </header>
 
-          {/* Navigation Title */}
-          <div className="hidden md:block">
-            <h2 className="text-lg font-semibold text-slate-200">
-              {navItems.find((item) => item.href === pathname)?.name || "BoloSetu AI"}
-            </h2>
-          </div>
-
-          <div className="md:hidden font-bold text-indigo-400 tracking-wider">BOLOSETU AI</div>
-
-          {/* Topbar Actions */}
-          <div className="flex items-center gap-4">
-            {/* Live Indicator */}
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-950/40 border border-emerald-800/60">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping"></span>
-              <span className="text-xs text-emerald-400 font-medium">Simulator Online</span>
-            </div>
-
-            {/* Notification Bell */}
-            <div className="relative">
-              <button
-                onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
-                className="p-2 rounded-full text-slate-400 hover:bg-slate-800/80 hover:text-slate-100 relative transition-colors duration-200"
-              >
-                <Bell size={20} />
-                {unreadCount > 0 && (
-                  <span className="absolute top-1 right-1 h-5 w-5 flex items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white ring-2 ring-slate-900 animate-bounce">
-                    {unreadCount}
-                  </span>
-                )}
-              </button>
-
-              {/* Notifications Dropdown Drawer */}
-              {isNotificationsOpen && (
-                <div className="absolute right-0 mt-3 w-80 sm:w-96 bg-slate-900 border border-slate-850 rounded-2xl shadow-2xl z-50 overflow-hidden">
-                  <div className="flex items-center justify-between px-4 py-3 bg-slate-850 border-b border-slate-800">
-                    <span className="font-semibold text-sm">Notifications</span>
-                    <button
-                      onClick={markAllAsRead}
-                      className="text-xs text-indigo-400 hover:text-indigo-300 font-medium"
-                    >
-                      Mark all as read
-                    </button>
-                  </div>
-                  <div className="max-h-[320px] overflow-y-auto divide-y divide-slate-800">
-                    {notifications.length === 0 ? (
-                      <div className="p-6 text-center text-slate-500 text-sm">No new alerts</div>
-                    ) : (
-                      notifications.map((n) => {
-                        const isSuccess = n.type === "SUCCESS";
-                        const isWarning = n.type === "WARNING";
-                        return (
-                          <div
-                            key={n.id}
-                            className={`p-4 flex gap-3 transition-colors ${
-                              n.isRead ? "bg-slate-900/50" : "bg-slate-800/20"
-                            }`}
-                          >
-                            <div className="mt-0.5">
-                              {isSuccess ? (
-                                <CheckCircle2 className="text-emerald-500" size={16} />
-                              ) : isWarning ? (
-                                <AlertTriangle className="text-amber-500" size={16} />
-                              ) : (
-                                <Info className="text-indigo-400" size={16} />
-                              )}
-                            </div>
-                            <div className="flex-1">
-                              <p className="text-xs font-semibold text-slate-200">{n.title}</p>
-                              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{n.message}</p>
-                              <p className="text-[10px] text-slate-550 mt-1">
-                                {new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                              </p>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </header>
-
-        {/* Content Pane */}
-        <main className="flex-1 overflow-y-auto bg-slate-950 p-6 md:p-8">
-          {children}
-        </main>
-      </div>
-
-      {/* Mobile Menu Backdrop & Drawer */}
-      {isMobileMenuOpen && (
-        <div className="fixed inset-0 flex z-50 md:hidden">
-          {/* Backdrop */}
+      {/* Mobile menu */}
+      {menuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setMenuOpen(false)} aria-hidden />
           <div
-            onClick={() => setIsMobileMenuOpen(false)}
-            className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm"
-          ></div>
-
-          {/* Drawer Menu */}
-          <div className="relative flex-1 flex flex-col max-w-xs w-full bg-slate-900 border-r border-slate-800 transform transition-transform duration-300">
-            <div className="absolute top-0 right-0 -mr-12 pt-4">
-              <button
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="ml-1 flex items-center justify-center h-10 w-10 rounded-full focus:outline-none focus:ring-2 focus:ring-inset focus:ring-white"
-              >
-                <X className="text-white" size={24} />
-              </button>
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu"
+            className="animate-in-left absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-surface shadow-pop"
+          >
+            <div className="flex h-14 items-center justify-between border-b border-line pl-4 pr-2">
+              <BrandName org={org} />
+              <IconButton label="Close menu" onClick={() => setMenuOpen(false)}>
+                <X size={20} />
+              </IconButton>
             </div>
-
-            <div className="flex items-center gap-3 px-6 py-5 border-b border-slate-800">
-              <div className="bg-indigo-600 p-2 rounded-lg text-white">
-                <Phone size={20} className="transform -rotate-12" />
-              </div>
-              <div>
-                <h1 className="font-bold text-lg tracking-wider text-slate-100 uppercase">BoloSetu AI</h1>
-                <p className="text-[8px] text-indigo-400 font-bold uppercase tracking-wider">{userOrgName}</p>
-              </div>
+            <div className="flex-1 overflow-y-auto px-3 py-4">
+              <NavLinks pathname={pathname} onNavigate={() => setMenuOpen(false)} />
             </div>
-
-            <nav className="flex-1 px-4 py-6 space-y-1 overflow-y-auto">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = pathname === item.href;
-                return (
-                  <Link
-                    key={item.name}
-                    href={item.href}
-                    onClick={() => setIsMobileMenuOpen(false)}
-                    className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 ${
-                      isActive
-                        ? "bg-indigo-600 text-white shadow-lg"
-                        : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                    }`}
-                  >
-                    <Icon size={18} />
-                    <span className="font-medium text-sm">{item.name}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-
-            <div className="p-4 border-t border-slate-800 bg-slate-950/40 space-y-3">
-              <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-900 border border-slate-800/80">
-                <div className="flex items-center gap-2 overflow-hidden">
-                  <div className="h-7 w-7 rounded-lg bg-indigo-950 border border-indigo-900/60 flex items-center justify-center text-indigo-400 text-xs font-bold shrink-0">
-                    <UserIcon size={14} />
-                  </div>
-                  <div className="text-left overflow-hidden">
-                    <p className="text-xs font-bold text-slate-200 truncate">{userDisplayName}</p>
-                  </div>
-                </div>
-                
-                <button
-                  onClick={() => signOut({ callbackUrl: "/login" })}
-                  className="p-1 rounded-lg text-slate-500 hover:text-rose-400 transition-colors"
-                >
-                  <LogOut size={14} />
-                </button>
-              </div>
+            <div className="border-t border-line p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+              <UserCard user={user} />
             </div>
           </div>
         </div>
       )}
+
+      <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
     </div>
   );
 }

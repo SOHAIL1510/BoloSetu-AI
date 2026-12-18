@@ -84,10 +84,20 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     // Trigger Inngest background campaign caller if transitioned to RUNNING
     if (status === "RUNNING" && existing.status !== "RUNNING") {
       logger.info({ campaignId: id, organizationId: orgId }, "Triggering background dialing worker via Inngest");
-      await inngest.send({
-        name: "campaign/start",
-        data: { campaignId: id, organizationId: orgId },
-      });
+      try {
+        await inngest.send({
+          name: "campaign/start",
+          data: { campaignId: id, organizationId: orgId },
+        });
+      } catch (err) {
+        // Don't leave the campaign marked RUNNING when nothing will dial.
+        await prisma.campaign.update({ where: { id }, data: { status: existing.status } });
+        logger.error({ err: err instanceof Error ? err.message : String(err), campaignId: id }, "Could not queue campaign/start");
+        return NextResponse.json(
+          { error: "The calling service couldn't be reached, so the campaign wasn't started. Try again shortly." },
+          { status: 502 }
+        );
+      }
     }
 
     return NextResponse.json(campaign);

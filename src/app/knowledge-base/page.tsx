@@ -1,19 +1,26 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useRef, useState } from "react";
+import { BookOpen, FileText, FileUp, Loader2, Plus, Search, Trash2 } from "lucide-react";
 import {
-  BookOpen,
-  Plus,
-  FileText,
-  Trash2,
-  Calendar,
-  AlertTriangle,
-  Upload,
-  CheckCircle,
-  HelpCircle,
-  FolderOpen,
-  Loader2
-} from "lucide-react";
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Drawer,
+  EmptyState,
+  Field,
+  IconButton,
+  Input,
+  Modal,
+  PageHeader,
+  Select,
+  Skeleton,
+  Textarea,
+  useFeedback,
+} from "@/components/ui";
+import { formatDateTime } from "@/lib/display";
+import { sendJson, useLiveData } from "@/lib/use-live-data";
 
 interface Campaign {
   id: string;
@@ -30,345 +37,360 @@ interface KnowledgeDocument {
   campaign: { name: string } | null;
 }
 
-export default function KnowledgeBase() {
-  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+const TYPES: Record<string, string> = {
+  faq: "FAQ",
+  brochure: "Brochure",
+  pdf: "PDF",
+  txt: "Text",
+  md: "Markdown",
+};
 
-  // Form states
+/* PDF text extraction: pdf.js is loaded on demand so it never slows page load. */
+type PdfJs = {
+  GlobalWorkerOptions: { workerSrc: string };
+  getDocument: (src: { data: ArrayBuffer }) => {
+    promise: Promise<{
+      numPages: number;
+      getPage: (n: number) => Promise<{ getTextContent: () => Promise<{ items: { str?: string }[] }> }>;
+    }>;
+  };
+};
+
+const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174";
+
+function loadPdfJs(): Promise<PdfJs> {
+  const w = window as unknown as { pdfjsLib?: PdfJs };
+  if (w.pdfjsLib) return Promise.resolve(w.pdfjsLib);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `${PDFJS}/pdf.min.js`;
+    script.onload = () => {
+      const lib = w.pdfjsLib!;
+      lib.GlobalWorkerOptions.workerSrc = `${PDFJS}/pdf.worker.min.js`;
+      resolve(lib);
+    };
+    script.onerror = () => reject(new Error("Couldn't load the PDF reader."));
+    document.head.appendChild(script);
+  });
+}
+
+async function pdfToText(file: File): Promise<string> {
+  const pdfjs = await loadPdfJs();
+  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pages: string[] = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const content = await (await pdf.getPage(i)).getTextContent();
+    pages.push(content.items.map((item) => item.str ?? "").join(" "));
+  }
+  return pages.join("\n").trim();
+}
+
+function wordCount(text: string) {
+  return text.trim() ? text.trim().split(/\s+/).length : 0;
+}
+
+export default function KnowledgeBasePage() {
+  const { toast, confirm } = useFeedback();
+  const docs = useLiveData<KnowledgeDocument[]>("/api/knowledge-base", { intervalMs: 0 });
+  const campaigns = useLiveData<Campaign[]>("/api/campaigns", { intervalMs: 0 });
+  const [adding, setAdding] = useState(false);
+  const [viewing, setViewing] = useState<KnowledgeDocument | null>(null);
+  const [query, setQuery] = useState("");
+
+  const list = docs.data ?? [];
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? list.filter((d) => d.name.toLowerCase().includes(q) || d.contentText.toLowerCase().includes(q))
+    : list;
+
+  async function remove(doc: KnowledgeDocument) {
+    const ok = await confirm({
+      title: `Delete “${doc.name}”?`,
+      message: "Calls will no longer use this document to answer questions.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await sendJson("/api/knowledge-base", "DELETE", { id: doc.id });
+      docs.setData((l) => l?.filter((d) => d.id !== doc.id) ?? l);
+      setViewing(null);
+      toast("Document deleted.");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not delete the document.", "bad");
+    }
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Knowledge base"
+        description="FAQs, brochures and policies the caller can use to answer questions."
+        actions={
+          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setAdding(true)}>
+            Add document
+          </Button>
+        }
+      />
+
+      {list.length > 3 && (
+        <div className="mb-4 sm:w-80">
+          <Input
+            leading={<Search size={15} />}
+            type="search"
+            placeholder="Search documents…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search documents"
+          />
+        </div>
+      )}
+
+      {docs.error && !docs.data && (
+        <Alert tone="bad" title="Couldn't load documents" action={<Button size="sm" onClick={docs.reload}>Try again</Button>}>
+          {docs.error}
+        </Alert>
+      )}
+
+      {docs.loading ? (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-48 rounded-xl" />
+          ))}
+        </div>
+      ) : docs.data && list.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={BookOpen}
+            title="No documents yet"
+            description="Add your FAQ or brochure so the caller can answer questions accurately."
+            action={
+              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setAdding(true)}>
+                Add document
+              </Button>
+            }
+          />
+        </Card>
+      ) : shown.length === 0 && q ? (
+        <Card>
+          <EmptyState compact title="No documents match" description={`Nothing found for “${query}”.`} />
+        </Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {shown.map((doc) => (
+            <article key={doc.id} className="flex min-w-0 flex-col rounded-xl border border-line bg-surface shadow-card">
+              <button
+                type="button"
+                onClick={() => setViewing(doc)}
+                className="flex-1 rounded-t-xl p-4 text-left transition-colors hover:bg-surface-2/50 sm:p-5"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
+                    <FileText size={17} />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-[15px] font-semibold text-ink">{doc.name}</h2>
+                    <p className="text-xs text-ink-3">
+                      {TYPES[doc.fileType] ?? doc.fileType} · {wordCount(doc.contentText).toLocaleString("en-IN")} words
+                    </p>
+                  </div>
+                </div>
+                <p className="mt-3 line-clamp-4 text-[13px] leading-relaxed text-ink-2">{doc.contentText}</p>
+              </button>
+              <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2.5 sm:px-5">
+                <Badge tone={doc.campaign ? "info" : "neutral"} dot={false}>
+                  {doc.campaign?.name ?? "All campaigns"}
+                </Badge>
+                <IconButton label={`Delete ${doc.name}`} onClick={() => remove(doc)} className="hover:text-bad">
+                  <Trash2 size={16} />
+                </IconButton>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      <Drawer
+        open={viewing !== null}
+        onClose={() => setViewing(null)}
+        title={viewing?.name}
+        subtitle={
+          viewing &&
+          `${TYPES[viewing.fileType] ?? viewing.fileType} · ${viewing.campaign?.name ?? "All campaigns"} · added ${formatDateTime(viewing.createdAt)}`
+        }
+      >
+        {viewing && (
+          <div className="space-y-4">
+            <div className="whitespace-pre-wrap text-sm leading-relaxed text-ink">{viewing.contentText}</div>
+            <div className="border-t border-line pt-4">
+              <Button variant="danger" size="sm" icon={<Trash2 size={14} />} onClick={() => remove(viewing)}>
+                Delete document
+              </Button>
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      <AddDocument
+        open={adding}
+        campaigns={campaigns.data ?? []}
+        onClose={() => setAdding(false)}
+        onAdded={(doc) => {
+          setAdding(false);
+          toast(`“${doc.name}” added.`);
+          docs.reload();
+        }}
+      />
+    </div>
+  );
+}
+
+function AddDocument({
+  open,
+  campaigns,
+  onClose,
+  onAdded,
+}: {
+  open: boolean;
+  campaigns: Campaign[];
+  onClose: () => void;
+  onAdded: (doc: { name: string }) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [fileType, setFileType] = useState("faq");
   const [contentText, setContentText] = useState("");
   const [campaignId, setCampaignId] = useState("");
+  const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [isExtracting, setIsExtracting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // Load documents and campaigns
-  async function loadData() {
-    try {
-      const docRes = await fetch("/api/knowledge-base");
-      if (docRes.ok) {
-        const docData = await docRes.json();
-        setDocuments(docData);
-      }
-
-      const campRes = await fetch("/api/campaigns");
-      if (campRes.ok) {
-        const campData = await campRes.json();
-        setCampaigns(campData);
-      }
-    } catch (err) {
-      console.error("Error loading knowledge-base:", err);
-    } finally {
-      setLoading(false);
-    }
+  function reset() {
+    setName("");
+    setFileType("faq");
+    setContentText("");
+    setCampaignId("");
+    setError(null);
+    if (fileRef.current) fileRef.current.value = "";
   }
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  // Handle document deletion
-  async function handleDelete(id: string) {
-    if (!confirm("Are you sure you want to delete this document from the knowledge base?")) return;
+  async function readFile(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    const ext = file.name.split(".").pop()?.toLowerCase();
+    setName((current) => current || file.name.replace(/\.[^.]+$/, ""));
+    setFileType(ext === "md" ? "md" : ext === "pdf" ? "pdf" : "txt");
     try {
-      const delRes = await fetch(`/api/knowledge-base`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-      if (delRes.ok) loadData();
-    } catch (err) {
-      console.error("Error deleting document:", err);
-    }
-  }
-
-  // Handle document submission
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name || !contentText) return;
-
-    try {
-      setSaving(true);
-      const res = await fetch("/api/knowledge-base", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          fileType,
-          contentText,
-          campaignId: campaignId || null,
-        }),
-      });
-
-      if (res.ok) {
-        setIsModalOpen(false);
-        setName("");
+      if (ext === "pdf") {
+        setExtracting(true);
         setContentText("");
-        setCampaignId("");
-        loadData();
+        const text = await pdfToText(file);
+        if (!text) throw new Error("No text found. Scanned PDFs (images only) can't be read.");
+        setContentText(text);
+      } else {
+        setContentText(await file.text());
       }
     } catch (err) {
-      console.error("Error saving document:", err);
+      setError(err instanceof Error ? err.message : "Couldn't read that file.");
+    } finally {
+      setExtracting(false);
+    }
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || !contentText.trim()) {
+      setError("Add a name and some content.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await sendJson("/api/knowledge-base", "POST", {
+        name: name.trim(),
+        fileType,
+        contentText,
+        campaignId: campaignId || null,
+      });
+      const added = { name: name.trim() };
+      reset();
+      onAdded(added);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the document.");
     } finally {
       setSaving(false);
     }
   }
 
-  // Dynamically load PDF.js from cdnjs
-  const loadPdfJS = (): Promise<any> => {
-    return new Promise((resolve, reject) => {
-      if ((window as any).pdfjsLib) {
-        resolve((window as any).pdfjsLib);
-        return;
-      }
-      const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-      script.onload = () => {
-        const pdfjs = (window as any).pdfjsLib;
-        pdfjs.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-        resolve(pdfjs);
-      };
-      script.onerror = (err) => reject(err);
-      document.head.appendChild(script);
-    });
-  };
-
-  // Extract readable text from selected PDF binary buffer
-  const parsePdfFile = async (file: File): Promise<string> => {
-    const pdfjs = await loadPdfJS();
-    const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
-    let fullText = "";
-    
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const textContent = await page.getTextContent();
-      const pageText = textContent.items.map((item: any) => item.str).join(" ");
-      fullText += pageText + "\n";
-    }
-    
-    return fullText.trim();
-  };
-
-  // File reader supporting PDF, TXT, and MD files
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setName(file.name.split(".")[0]);
-    const extension = file.name.split(".").pop()?.toLowerCase();
-    setFileType(extension === "md" ? "md" : extension === "pdf" ? "pdf" : "txt");
-
-    if (extension === "pdf") {
-      try {
-        setIsExtracting(true);
-        setContentText("");
-        const extractedText = await parsePdfFile(file);
-        setContentText(extractedText);
-      } catch (err) {
-        console.error("Error parsing PDF document:", err);
-        alert("Failed to parse PDF file. Ensure the PDF is not encrypted or scanner-only image-based (it must contain digital text).");
-      } finally {
-        setIsExtracting(false);
-      }
-    } else {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const text = event.target?.result;
-        if (typeof text === "string") {
-          setContentText(text);
-        }
-      };
-      reader.readAsText(file);
-    }
-  };
-
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <BookOpen className="text-indigo-400" size={22} />
-            Knowledge Base (RAG)
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Feed guidelines, brochures, and policy lists for the AI to query contextually.
-          </p>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Add document"
+      description="Load a file or paste the text."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form="add-doc" loading={saving} disabled={extracting}>
+            Add document
+          </Button>
+        </>
+      }
+    >
+      <form id="add-doc" onSubmit={submit} className="space-y-4">
+        {error && <Alert tone="bad">{error}</Alert>}
+        <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-line-strong px-4 py-3 transition-colors hover:border-accent hover:bg-surface-2/60">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".txt,.md,.json,.pdf"
+            className="sr-only"
+            onChange={(e) => readFile(e.target.files?.[0])}
+          />
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-2 text-ink-2">
+            {extracting ? <Loader2 size={16} className="animate-spin" /> : <FileUp size={16} />}
+          </span>
+          <span className="min-w-0 text-sm">
+            <span className="block font-medium text-ink">{extracting ? "Reading PDF…" : "Load from a file"}</span>
+            <span className="block text-xs text-ink-3">PDF, TXT, Markdown or JSON</span>
+          </span>
+        </label>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" htmlFor="d-name">
+            <Input id="d-name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Refund policy" />
+          </Field>
+          <Field label="Type" htmlFor="d-type">
+            <Select id="d-type" value={fileType} onChange={(e) => setFileType(e.target.value)}>
+              {Object.entries(TYPES).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </Field>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg transition-all"
-        >
-          <Plus size={16} />
-          Add Document
-        </button>
-      </div>
-
-      {/* Docs Grid */}
-      {loading ? (
-        <div className="flex justify-center py-20">
-          <div className="h-8 w-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-        </div>
-      ) : documents.length === 0 ? (
-        <div className="p-12 text-center rounded-2xl bg-slate-900 border border-slate-800 text-slate-500 space-y-3">
-          <FolderOpen size={32} className="mx-auto text-slate-700" />
-          <p>No knowledge documents found. Ingest a document to start grounding your AI conversations.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-          {documents.map((doc) => (
-            <div
-              key={doc.id}
-              className="p-5 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col justify-between hover:border-slate-700 transition-all duration-300 relative group"
-            >
-              <div>
-                <div className="flex items-center justify-between mb-3.5">
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-slate-700 text-indigo-400 uppercase tracking-wider">
-                    {doc.fileType}
-                  </span>
-                  <button
-                    onClick={() => handleDelete(doc.id)}
-                    className="opacity-0 group-hover:opacity-100 p-2 rounded-lg text-slate-500 hover:bg-slate-850 hover:text-rose-400 transition-all"
-                    title="Remove Document"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-                <h3 className="font-bold text-slate-200 group-hover:text-indigo-400 transition-colors flex items-center gap-2">
-                  <FileText size={16} className="text-slate-500" />
-                  {doc.name}
-                </h3>
-                <p className="text-xs text-slate-400 mt-2 line-clamp-4 leading-relaxed font-mono bg-slate-950 p-3 rounded-lg border border-slate-850">
-                  {doc.contentText}
-                </p>
-              </div>
-
-              {/* Footer */}
-              <div className="border-t border-slate-850 mt-4 pt-3 flex items-center justify-between text-[10px] font-semibold text-slate-500 uppercase">
-                <span>Associated: {doc.campaign?.name || "Global / All"}</span>
-                <span>{new Date(doc.createdAt).toLocaleDateString()}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Upload/Creation Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div onClick={() => setIsModalOpen(false)} className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm"></div>
-
-          <div className="relative bg-slate-900 border border-slate-800 w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden animate-zoom-in">
-            <div className="px-6 py-4 bg-slate-850 border-b border-slate-800 flex justify-between items-center">
-              <h2 className="font-bold text-slate-100 flex items-center gap-2">
-                <BookOpen size={18} className="text-indigo-400" />
-                Ingest Grounding Document
-              </h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white font-bold text-sm">✕</button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[85vh] overflow-y-auto">
-              {/* File Uploader */}
-              <div className="border-2 border-dashed border-slate-850 hover:border-indigo-500/50 rounded-xl p-6 text-center cursor-pointer transition-colors bg-slate-950/20 relative group">
-                <input
-                  type="file"
-                  accept=".txt,.md,.json,.pdf"
-                  onChange={handleFileChange}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                />
-                <div className="flex flex-col items-center gap-2">
-                  {isExtracting ? (
-                    <>
-                      <Loader2 size={24} className="text-indigo-400 animate-spin" />
-                      <p className="text-xs font-semibold text-indigo-400">Extracting PDF Text Content...</p>
-                    </>
-                  ) : (
-                    <>
-                      <Upload size={20} className="text-slate-400 group-hover:text-indigo-400 transition-colors" />
-                      <p className="text-xs font-semibold text-slate-200">Load from file (.pdf, .txt, .md, .json)</p>
-                      <p className="text-[10px] text-slate-550">Or fill details manually below</p>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Document Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Refund Policy FAQ"
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Doc Type</label>
-                  <select
-                    value={fileType}
-                    onChange={(e) => setFileType(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                  >
-                    <option value="faq">FAQ</option>
-                    <option value="pdf">PDF Document (.pdf)</option>
-                    <option value="txt">Plain Text (.txt)</option>
-                    <option value="md">Markdown (.md)</option>
-                    <option value="brochure">Brochure</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Link to Campaign</label>
-                <select
-                  value={campaignId}
-                  onChange={(e) => setCampaignId(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm"
-                >
-                  <option value="">Global (All campaigns utilize this)</option>
-                  {campaigns.map((camp) => (
-                    <option key={camp.id} value={camp.id}>{camp.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Document Text Content *</label>
-                <textarea
-                  required
-                  rows={8}
-                  value={contentText}
-                  onChange={(e) => setContentText(e.target.value)}
-                  placeholder="Paste FAQ questions and answers, brochure details, course structures, or other policies here..."
-                  className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm font-mono leading-relaxed"
-                />
-              </div>
-
-              <div className="border-t border-slate-850 pt-4 mt-6 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-850 border border-slate-800 text-slate-350 hover:bg-slate-800 hover:text-slate-100 text-sm font-semibold transition-all"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving || isExtracting}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-semibold text-sm hover:from-indigo-500 hover:to-purple-500 shadow-lg disabled:opacity-50 transition-all"
-                >
-                  {saving ? "Ingesting..." : "Ingest Document"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
+        <Field label="Used by" htmlFor="d-campaign">
+          <Select id="d-campaign" value={campaignId} onChange={(e) => setCampaignId(e.target.value)}>
+            <option value="">All campaigns</option>
+            {campaigns.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Content" htmlFor="d-content" aside={`${wordCount(contentText).toLocaleString("en-IN")} words`}>
+          <Textarea
+            id="d-content"
+            required
+            rows={9}
+            value={contentText}
+            onChange={(e) => setContentText(e.target.value)}
+            placeholder="Paste questions and answers, prices, timings, policies…"
+          />
+        </Field>
+      </form>
+    </Modal>
   );
 }
