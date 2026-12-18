@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { processConversationTurn } from "@/services/ai/conversation.service";
-import plivo from "plivo";
+import { buildAudioPlayUrl, readFormParams, verifyPlivoWebhook } from "@/lib/webhook-auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -44,25 +44,10 @@ export async function POST(req: NextRequest) {
     const settings = await prisma.organizationSetting.findUnique({ where: { organizationId: orgId } });
     const publicUrl = settings?.publicWebhookUrl || "";
 
-    // Signature Validation where possible
-    const plivoSignature = req.headers.get("x-plivo-signature-v2");
-    const plivoNonce = req.headers.get("x-plivo-signature-v2-nonce");
-    if (plivoSignature && plivoNonce && settings?.plivoAuthToken) {
-      const { PlivoProvider } = require("@/services/telephony/providers/plivo.provider");
-      const plivoProvider = new PlivoProvider();
-      const isValid = plivoProvider.validateSignature(
-        req.url,
-        plivoNonce,
-        plivoSignature,
-        settings.plivoAuthToken
-      );
-      if (!isValid) {
-        logger.warn({ callLogId }, "Unauthorized Plivo webhook signature. Rejecting call.");
-        return new NextResponse(
-          `<Response><Speak>Security authorization check failed.</Speak><Hangup/></Response>`,
-          { headers: { "Content-Type": "text/xml" } }
-        );
-      }
+    // Reject anything not signed by Plivo with this organization's auth token
+    if (!verifyPlivoWebhook(req, settings, await readFormParams(req))) {
+      logger.warn({ callLogId }, "Rejected Plivo answer webhook with invalid signature");
+      return new NextResponse("Forbidden", { status: 403 });
     }
 
     // Generate AI Greeting Text (First Turn)
@@ -80,7 +65,7 @@ export async function POST(req: NextRequest) {
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <GetInput inputType="speech" action="${publicUrl}/api/webhooks/plivo/gather?callLogId=${callLogId}" method="POST" speechTimeout="auto" language="${speechLang}">
-    <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(greeting)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+    <Play>${buildAudioPlayUrl(publicUrl, { text: greeting, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   </GetInput>
   <Speak language="${speechLang === "hi-IN" ? "hi-IN" : "en-IN"}">I didn't hear anything. Goodbye.</Speak>
   <Hangup/>

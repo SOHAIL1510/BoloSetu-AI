@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { processConversationTurn } from "@/services/ai/conversation.service";
 import { isCallClosingRemark } from "@/services/voice/language.service";
+import { buildAudioPlayUrl, readFormParams, verifyPlivoWebhook } from "@/lib/webhook-auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -32,12 +33,17 @@ export async function POST(req: NextRequest) {
     const orgId = callLog.organizationId;
 
     // Parse Plivo input parameters
-    const formData = await req.formData();
-    const speechResult = formData.get("SpeechResult")?.toString() || "";
+    const params = await readFormParams(req);
+    const speechResult = params.SpeechResult || "";
 
     const settings = await prisma.organizationSetting.findUnique({
       where: { organizationId: orgId }
     });
+
+    if (!verifyPlivoWebhook(req, settings, params)) {
+      logger.warn({ callLogId }, "Rejected Plivo gather webhook with invalid signature");
+      return new NextResponse("Forbidden", { status: 403 });
+    }
     const publicUrl = settings?.publicWebhookUrl || "";
     const speechLang = campaign.language || "en-IN";
 
@@ -50,7 +56,7 @@ export async function POST(req: NextRequest) {
       const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <GetInput inputType="speech" action="${publicUrl}/api/webhooks/plivo/gather?callLogId=${callLogId}" method="POST" speechTimeout="auto" language="${speechLang}">
-    <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(promptAgainText)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+    <Play>${buildAudioPlayUrl(publicUrl, { text: promptAgainText, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   </GetInput>
   <Speak language="${speechLang === "hi-IN" ? "hi-IN" : "en-IN"}">Goodbye.</Speak>
   <Hangup/>
@@ -72,7 +78,7 @@ export async function POST(req: NextRequest) {
     if (isCallClosingRemark(aiResponse) || callLog.leadStatus === "DO_NOT_CALL") {
       const endXml = `<?xml version="1.5" encoding="UTF-8"?>
 <Response>
-  <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(aiResponse)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+  <Play>${buildAudioPlayUrl(publicUrl, { text: aiResponse, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   <Hangup/>
 </Response>`;
       return new NextResponse(endXml, { headers: { "Content-Type": "text/xml" } });
@@ -82,7 +88,7 @@ export async function POST(req: NextRequest) {
     const loopXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <GetInput inputType="speech" action="${publicUrl}/api/webhooks/plivo/gather?callLogId=${callLogId}" method="POST" speechTimeout="auto" language="${speechLang}">
-    <Play>${publicUrl}/api/twilio/audio?text=${encodeURIComponent(aiResponse)}&amp;language=${campaign.language}&amp;voice=${campaign.voiceId}&amp;organizationId=${orgId}</Play>
+    <Play>${buildAudioPlayUrl(publicUrl, { text: aiResponse, language: campaign.language, voice: campaign.voiceId, organizationId: orgId })}</Play>
   </GetInput>
   <Speak language="${speechLang === "hi-IN" ? "hi-IN" : "en-IN"}">Closing call. Goodbye.</Speak>
   <Hangup/>
