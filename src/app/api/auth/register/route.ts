@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import bcrypt from "bcryptjs";
 import { logger } from "@/lib/logger";
+import { describeDbError } from "@/lib/db-errors";
 
 export async function POST(req: NextRequest) {
   try {
@@ -88,8 +89,16 @@ export async function POST(req: NextRequest) {
       user,
       message: "Organization registered successfully. You can now login.",
     });
-  } catch (error: any) {
-    logger.error({ err: error.message }, "Registration error");
-    return NextResponse.json({ error: error.message }, { status: 550 });
+  } catch (error) {
+    const { code, hint } = describeDbError(error);
+    logger.error({ err: error instanceof Error ? error.message : String(error), code }, "Registration error");
+    return NextResponse.json(
+      {
+        error: code,
+        message: `We couldn't create your workspace because the server isn't set up correctly (${code}). If you run this site, open /api/health for details.`,
+        hint,
+      },
+      { status: 503 }
+    );
   }
 }

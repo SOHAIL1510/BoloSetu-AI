@@ -78,6 +78,7 @@ export async function middleware(req: NextRequest) {
   const isAuthPage = path.startsWith("/login") || path.startsWith("/register") || path === "/";
   const isPublicApi =
     path.startsWith("/api/auth/") ||
+    path === "/api/health" ||
     path.startsWith("/api/twilio/twiml") ||
     path.startsWith("/api/twilio/gather") ||
     path.startsWith("/api/twilio/audio") ||

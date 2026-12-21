@@ -6,6 +6,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Alert, Button, Field, Input, PasswordInput } from "@/components/ui";
 
+const SERVER_ERROR =
+  "Sign-in isn't working on the server right now. If you run this site, open /api/health to see what's missing.";
+
 export default function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -24,7 +27,7 @@ export default function LoginForm() {
     (!touched && urlError
       ? urlError === "CredentialsSignin"
         ? "That email and password don't match. Please try again."
-        : "We couldn't sign you in. Please try again."
+        : SERVER_ERROR
       : null);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -38,8 +41,11 @@ export default function LoginForm() {
       setLoading(true);
       setErrorMsg(null);
       const result = await signIn("credentials", { redirect: false, email, password });
-      if (result?.error) {
+      if (result?.error === "CredentialsSignin") {
         setErrorMsg("That email and password don't match. Please try again.");
+      } else if (result?.error || !result?.ok) {
+        // Anything else is a server problem (missing NEXTAUTH_SECRET, database down), not a wrong password.
+        setErrorMsg(SERVER_ERROR);
       } else {
         router.push("/");
         router.refresh();
